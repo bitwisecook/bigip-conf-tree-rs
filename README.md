@@ -1,0 +1,40 @@
+# BIG-IP configuration trees
+
+`bigip-conf-tree` parses BIG-IP configuration text into typed objects and
+builds reference graphs across configuration sources. It includes the
+generated object model, typed property values, ordered indexes, source spans, canonical JSON,
+graph exports and document references. The profile API resolves configured
+and factory profiles on virtual servers and exposes the registry's protocol
+profile graph and namespace snapshot.
+
+```rust
+use bigip_conf_tree::model::ModelObject;
+use bigip_conf_tree::parser::parse_bigip_conf;
+use bigip_conf_tree::profile_graph::{ConfiguredProfiles, ProfileRegistry};
+
+let config = parse_bigip_conf(
+    "ltm virtual /Common/vs { profiles { /Common/http { } } }",
+    "Common",
+);
+let profiles = ConfiguredProfiles::from_config(&config);
+let registry = ProfileRegistry::build();
+for placed in &config.objects {
+    if let ModelObject::VirtualServer(server) = &placed.object {
+        let attached = profiles.stack_for(server);
+        assert!(registry.stack_satisfies(&["HTTP"], &attached.names));
+    }
+}
+```
+
+[bigip-conf-rs](https://github.com/bitwisecook/bigip-conf-rs) builds on this
+crate for configuration validation, transformation and archive handling.
+Its `tcl-bigip` crate re-exports the tree modules so existing consumers
+share the same Rust types. The tree depends on pinned Tcl libraries for
+the command and profile registry, lexer and iRules reference walker.
+
+```sh
+cargo test --locked --workspace
+```
+
+Tree sources are [MIT licensed](LICENSE). Linked libraries retain their
+own licences.

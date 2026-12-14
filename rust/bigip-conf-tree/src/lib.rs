@@ -1,0 +1,25 @@
+// Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
+// SPDX-License-Identifier: MIT
+
+//! Typed BIG-IP configuration trees, object references and profile stacks.
+
+#![deny(missing_docs)]
+#![forbid(unsafe_code)]
+
+pub mod canonical;
+pub mod graph;
+pub mod jsonfmt;
+pub mod links;
+pub mod model;
+pub mod parser;
+pub mod profile_graph;
+pub mod range;
+pub mod refs;
+pub mod value;
+
+pub use model::index::ConfigIndex;
+pub use parser::{BigipConfig, Placed};
+pub use range::{Position, Range};
+
+/// Versioned object schema and native capability evidence.
+pub use tcl_registry::bigip as schema;
