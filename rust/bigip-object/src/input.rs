@@ -1,0 +1,68 @@
+// Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
+// SPDX-License-Identifier: MIT
+
+use std::collections::BTreeMap;
+
+use crate::Kind;
+
+/// One object as a source gave it, before its links are followed.
+///
+/// Every source fills in the same record, keyed by the schema's field names.
+/// Values are still text, so a difference between two sources cannot hide in
+/// how each of them reads a number or an address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Input {
+    /// What it is.
+    pub kind: Kind,
+    /// Its full name, if it has one.
+    pub name: Option<Box<str>>,
+    /// Fields with one value.
+    pub words: BTreeMap<Box<str>, Box<str>>,
+    /// Fields that hold a list of names.
+    pub lists: BTreeMap<Box<str>, Vec<Box<str>>>,
+    /// Objects that are part of this one.
+    pub parts: Vec<Input>,
+    /// Its code. Any object named in it may be in use, by full or short name.
+    pub code: Option<Box<str>>,
+    /// Text of everything the schema does not describe. Any object whose full
+    /// name is in it may be in use.
+    pub unread: Vec<Box<str>>,
+}
+
+impl Input {
+    /// A named object with no fields yet.
+    #[must_use]
+    pub fn new(kind: impl Into<Kind>, name: &str) -> Self {
+        Self {
+            kind: kind.into(),
+            name: (!name.is_empty()).then(|| name.into()),
+            words: BTreeMap::new(),
+            lists: BTreeMap::new(),
+            parts: vec![],
+            code: None,
+            unread: vec![],
+        }
+    }
+
+    /// Set a field with one value.
+    #[must_use]
+    pub fn word(mut self, field: &str, text: &str) -> Self {
+        self.words.insert(field.into(), text.into());
+        self
+    }
+
+    /// Set a field that holds a list of names.
+    #[must_use]
+    pub fn list<'a>(mut self, field: &str, names: impl IntoIterator<Item = &'a str>) -> Self {
+        let names = names.into_iter().map(Into::into).collect();
+        self.lists.insert(field.into(), names);
+        self
+    }
+
+    /// Add a part.
+    #[must_use]
+    pub fn part(mut self, part: Self) -> Self {
+        self.parts.push(part);
+        self
+    }
+}

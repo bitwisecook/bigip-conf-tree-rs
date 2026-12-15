@@ -1,0 +1,447 @@
+// Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
+// SPDX-License-Identifier: MIT
+
+//! Views and drafts of a small invented configuration.
+
+use bigip_object::{
+    BuildError, Coverage, EditError, Endpoint, Field, Form, Handle, Input, Kind, KindSchema,
+    Object, ObjectRef, Reason, Refusal, Schema, Value, Via, View,
+    graph::{Graph, NodeId},
+};
+
+const MEMBER: &str = "ltm pool members";
+
+fn schema() -> Schema {
+    let monitors = || Form::Monitors(vec![Kind::new("ltm monitor *")]);
+    let mut member = KindSchema::new(MEMBER)
+        .field(Field::new("node", Form::link("ltm node")))
+        .field(Field::new("ratio", Form::Integer));
+    member.named_after = Some("node".into());
+    let mut schema = Schema::new([
+        KindSchema::new("ltm node")
+            .field(Field::new("address", Form::Address).fixed())
+            .unique(&["address"]),
+        KindSchema::new("ltm pool")
+            .field(Field::new("monitor", monitors()))
+            .field(Field::new("description", Form::Text))
+            .field(Field::new("members", Form::Parts(Kind::new(MEMBER)))),
+        member,
+        KindSchema::new("ltm virtual")
+            .field(Field::new("destination", Form::Endpoint))
+            .field(Field::new("default-pool", Form::link("ltm pool")))
+            .field(Field::new(
+                "rules",
+                Form::Links(vec![Kind::new("ltm rule")]),
+            )),
+    ]);
+    schema.supplied = vec![Kind::new("ltm monitor *")];
+    schema
+}
+
+fn inputs() -> Vec<Input> {
+    let mut rule = Input::new("ltm rule", "/A/route");
+    rule.code = Some("when HTTP_REQUEST { pool green }".into());
+    let mut policy = Input::new("ltm policy", "/A/paths");
+    policy.unread = vec!["rules { r { actions { 0 { forward select pool /A/spare } } } }".into()];
+    vec![
+        Input::new("ltm virtual", "/A/checkout")
+            .word("destination", "/A/10.0.0.1%5:443")
+            .word("default-pool", "/A/web")
+            .list("rules", ["/A/route"]),
+        Input::new("ltm virtual", "/A/broken").word("default-pool", "/A/gone"),
+        Input::new("ltm pool", "/A/web")
+            .word(
+                "monitor",
+                "min 1 of { /Common/checkout_http /Common/built_in }",
+            )
+            .part(Input::new(MEMBER, "/Common/web1:80").word("ratio", "2"))
+            .part(Input::new(MEMBER, "/Common/missing:80")),
+        Input::new("ltm pool", "/A/green"),
+        Input::new("ltm pool", "/A/spare"),
+        Input::new("ltm pool", "/B/web"),
+        Input::new("ltm node", "/Common/web1").word("address", "10.0.1.1"),
+        Input::new("ltm node", "/Common/web2").word("address", "10.0.1.2"),
+        Input::new("ltm monitor http", "/Common/checkout_http"),
+        rule,
+        policy,
+    ]
+}
+
+fn view() -> View {
+    View::build("lab", &schema(), Coverage::Everything, inputs()).unwrap()
+}
+
+fn get<'v>(view: &'v View, kind: &str, name: &str) -> Object<'v> {
+    view.get(&ObjectRef::new(kind, name)).unwrap()
+}
+
+fn messages(refusals: Result<(), Vec<Refusal>>) -> Vec<String> {
+    let refusals = refusals.err().unwrap_or_default();
+    refusals.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn links_lead_to_objects_and_back() {
+    let view = view();
+    let server = get(&view, "ltm virtual", "/A/checkout");
+    let pool = server.link("default-pool").unwrap();
+    assert_eq!(pool, get(&view, "ltm pool", "/A/web"));
+    let member = pool.parts().find(|m| m.link("node").is_ok()).unwrap();
+    let node = member.link("node").unwrap();
+    assert_eq!(node.value("address").unwrap().to_string(), "10.0.1.1");
+    assert_eq!(member.parent(), Some(pool));
+    assert_eq!(
+        member.to_string(),
+        "ltm pool /A/web members /Common/web1:80"
+    );
+    assert_eq!(member.value("ratio"), Some(&Value::Integer(2)));
+    let uses: Vec<_> = pool.used_by().map(|u| (u.object, u.field)).collect();
+    assert_eq!(uses, [(server, "default-pool")]);
+    assert!(matches!(server.value("destination"), Some(Value::Endpoint(end)) if end.port == 443));
+}
+
+#[test]
+fn a_link_that_fails_says_why() {
+    let view = view();
+    let broken = get(&view, "ltm virtual", "/A/broken");
+    let error = broken.link("default-pool").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "ltm virtual /A/broken default-pool -> /A/gone: not found"
+    );
+    let error = get(&view, "ltm pool", "/B/web")
+        .link("monitor")
+        .unwrap_err();
+    assert_eq!(error.reason, Reason::NotConfigured);
+    // BIG-IP supplies some monitors itself, so no configuration proves this.
+    let pool = get(&view, "ltm pool", "/A/web");
+    assert_eq!(pool.value("monitor"), Some(&Value::Integer(1)));
+    let error = pool.links("monitor").unwrap_err();
+    assert_eq!(
+        (error.target.as_deref(), error.reason),
+        (Some("/Common/built_in"), Reason::NotLoaded)
+    );
+    // The other monitors can still be read one by one.
+    let states: Vec<_> = pool.link_states("monitor").collect();
+    assert_eq!(states.iter().filter(|state| state.is_err()).count(), 1);
+    assert!(states.len() > 1 && states.contains(&Err(error)));
+    // Without every pool, nobody can say that the pool does not exist.
+    let some = Coverage::Kinds([Kind::new("ltm virtual")].into());
+    let view = View::build("lab", &schema(), some, inputs()).unwrap();
+    let broken = get(&view, "ltm virtual", "/A/broken");
+    assert_eq!(
+        broken.link("default-pool").unwrap_err().reason,
+        Reason::NotLoaded
+    );
+}
+
+#[test]
+fn names_in_code_are_found_without_searching_other_partitions() {
+    let view = view();
+    let green = get(&view, "ltm pool", "/A/green");
+    let uses: Vec<_> = green
+        .used_by()
+        .map(|u| (u.object.name().unwrap(), u.via))
+        .collect();
+    assert_eq!(uses, [("/A/route", Via::Text)]);
+    let spare = get(&view, "ltm pool", "/A/spare").used_by().next().unwrap();
+    assert_eq!(spare.object.kind().as_str(), "ltm policy");
+    assert_eq!(get(&view, "ltm pool", "/B/web").used_by().count(), 0);
+}
+
+/// BIG-IP looks from the virtual that uses the code, and not from the code. Every
+/// match counts, because it silently uses the next one if the first is deleted.
+#[test]
+fn a_short_name_in_code_is_looked_up_from_its_user() {
+    let used = |code: &str, user: Option<&str>| -> Vec<String> {
+        let mut rule = Input::new("ltm rule", code);
+        rule.code = Some("when HTTP_REQUEST { pool one }".into());
+        let pools = [
+            "/Common/one",
+            "/A/one",
+            "/A/app/one",
+            "/A/side/one",
+            "/B/one",
+        ];
+        let mut inputs: Vec<_> = pools.map(|name| Input::new("ltm pool", name)).into();
+        inputs.push(rule);
+        inputs.extend(user.map(|name| Input::new("ltm virtual", name).list("rules", [code])));
+        let view = View::build("lab", &schema(), Coverage::Everything, inputs).unwrap();
+        let is_used = |name: &&str| get(&view, "ltm pool", name).used_by().count() > 0;
+        pools.into_iter().filter(is_used).map(Into::into).collect()
+    };
+    let top = ["/Common/one", "/A/one"];
+    let app = ["/Common/one", "/A/one", "/A/app/one"];
+    assert_eq!(used("/A/route", Some("/A/web")), top);
+    assert_eq!(used("/Common/route", Some("/A/web")), top);
+    assert_eq!(used("/A/app/route", Some("/A/web")), top);
+    assert_eq!(used("/A/route", Some("/A/app/web")), app);
+    assert_eq!(used("/Common/route", Some("/Common/web")), ["/Common/one"]);
+    // Nothing uses the code yet, so its own folder is the best guess.
+    assert_eq!(used("/A/app/route", None), app);
+}
+
+#[test]
+fn the_reading_order_does_not_matter() {
+    let mut backwards = inputs();
+    backwards.reverse();
+    let other = View::build("lab", &schema(), Coverage::Everything, backwards).unwrap();
+    let show = |view: &View| -> Vec<String> { view.objects().map(|o| format!("{o}")).collect() };
+    assert_eq!(show(&view()), show(&other));
+    let mut twice = inputs();
+    twice.push(Input::new("ltm pool", "/A/web"));
+    let error = View::build("lab", &schema(), Coverage::Everything, twice).unwrap_err();
+    assert_eq!(error.to_string(), "ltm pool /A/web was read twice");
+}
+
+#[test]
+fn a_name_that_repeats_can_be_followed_but_not_changed() {
+    let mut inputs = inputs();
+    for pool in ["/A/web", "/A/spare"] {
+        let mut entry = Input::new("security example entry", "/A/limit");
+        entry.unread = vec![format!("pool {pool}").into()];
+        inputs.push(entry);
+    }
+    let view = View::build("lab", &schema(), Coverage::Everything, inputs).unwrap();
+    let entry = get(&view, "security example entry", "/A/limit");
+    for pool in ["/A/web", "/A/spare"] {
+        let pool = get(&view, "ltm pool", pool);
+        assert!(pool.used_by().any(|user| user.object == entry));
+    }
+    let mut draft = view.draft();
+    let error = EditError::Repeated(entry.reference().clone());
+    assert_eq!(draft.rename(entry, "/A/other"), Err(error.clone()));
+    assert_eq!(draft.delete(entry), Err(error.clone()));
+    assert_eq!(draft.move_folder("/A", "/B"), Err(error));
+    assert_eq!(draft.check(), Ok(()));
+}
+
+#[test]
+fn a_view_can_be_rebuilt_from_its_objects() {
+    let view = View::build("lab", &schema(), Coverage::Everything, inputs()).unwrap();
+    let nodes: Vec<_> = view
+        .ids()
+        .iter()
+        .map(|id| view.node(*id).unwrap().clone())
+        .collect();
+    let rebuild = |nodes| View::from_nodes("lab", &schema(), Coverage::Everything, nodes);
+    let again = rebuild(nodes.clone()).unwrap();
+    for (before, after) in view.objects().zip(again.objects()) {
+        assert_eq!(before.reference(), after.reference());
+        assert_eq!(before.used_by().count(), after.used_by().count());
+    }
+    let mut cut = nodes.clone();
+    cut.truncate(1);
+    cut[0].parent = Some(NodeId::at(0));
+    assert_eq!(rebuild(cut).unwrap_err(), BuildError::Broken(0));
+    let mut twice = nodes;
+    twice.push(twice[0].clone());
+    assert!(matches!(rebuild(twice), Err(BuildError::Twice(_))));
+}
+
+#[test]
+fn a_rename_reaches_every_user_and_every_built_name() {
+    let view = view();
+    let mut draft = view.draft();
+    let (server, pool) = (
+        get(&view, "ltm virtual", "/A/checkout"),
+        get(&view, "ltm pool", "/A/web"),
+    );
+    draft.rename(pool, "/A/web-blue").unwrap();
+    draft
+        .rename(get(&view, "ltm node", "/Common/web1"), "/Common/app1")
+        .unwrap();
+    let after = draft.entry(server).unwrap().link("default-pool").unwrap();
+    assert_eq!(after.name().as_deref(), Some("/A/web-blue"));
+    let names: Vec<_> = after.parts().iter().map(|p| p.name().unwrap()).collect();
+    assert_eq!(names, ["/Common/missing:80", "/Common/app1:80"]);
+    assert_eq!(draft.check(), Ok(()));
+    assert_eq!(pool.name(), Some("/A/web"));
+
+    let member = pool.parts().find(|m| m.link("node").is_ok()).unwrap();
+    let error = draft.rename(member, "/Common/other:80").unwrap_err();
+    assert!(matches!(error, EditError::NamedAfter { .. }));
+    for name in ["web", "/A//web", "/A/", "", "/"] {
+        assert!(draft.rename(pool, name).is_err(), "{name:?}");
+    }
+}
+
+#[test]
+fn a_taken_name_address_or_partition_is_refused() {
+    let view = view();
+    let pool = get(&view, "ltm pool", "/A/web");
+    let mut draft = view.draft();
+    draft.rename(pool, "/A/green").unwrap();
+    assert_eq!(
+        messages(draft.check()),
+        ["two objects would be ltm pool /A/green"]
+    );
+    draft
+        .rename(get(&view, "ltm pool", "/A/green"), "/A/web")
+        .unwrap();
+    assert_eq!(draft.check(), Ok(()), "a swap is a valid result");
+
+    let mut draft = view.draft();
+    let node = draft.add("ltm node", "/Common/web3").unwrap();
+    let address: bigip_object::Address = "10.0.1.1".parse().unwrap();
+    draft.set(&node, "address", address).unwrap();
+    assert_eq!(
+        messages(draft.check()),
+        ["ltm node /Common/web3 would have the same [\"address\"] as ltm node /Common/web1"]
+    );
+
+    let mut draft = view.draft();
+    draft.rename(pool, "/B/moved").unwrap();
+    assert_eq!(
+        messages(draft.check()),
+        ["ltm virtual /A/checkout default-pool cannot use ltm pool /B/moved in another partition"]
+    );
+    draft.rename(pool, "/Common/moved").unwrap();
+    assert_eq!(draft.check(), Ok(()));
+
+    let mut draft = view.draft();
+    assert_eq!(draft.move_folder("/A", "/Common"), Ok(7));
+    assert_eq!(draft.check(), Ok(()));
+}
+
+#[test]
+fn a_member_counts_as_part_of_its_pools_partition() {
+    let view = view();
+    let mut draft = view.draft();
+    draft
+        .rename(get(&view, "ltm node", "/Common/web1"), "/B/web1")
+        .unwrap();
+    assert_eq!(
+        messages(draft.check()),
+        [
+            "ltm pool /A/web members /B/web1:80 node cannot use ltm node /B/web1 in another partition"
+        ]
+    );
+}
+
+#[test]
+fn a_deletion_needs_every_user_gone() {
+    let view = view();
+    let mut draft = view.draft();
+    let pool = get(&view, "ltm pool", "/A/web");
+    draft.delete(pool).unwrap();
+    assert_eq!(
+        messages(draft.check()),
+        ["ltm pool /A/web is in use by ltm virtual /A/checkout (default-pool)"]
+    );
+    draft
+        .delete(get(&view, "ltm virtual", "/A/checkout"))
+        .unwrap();
+    assert_eq!(draft.check(), Ok(()));
+    assert_eq!(draft.entry(pool).unwrap_err(), EditError::Deleted);
+
+    let mut draft = view.draft();
+    draft.delete(get(&view, "ltm pool", "/A/green")).unwrap();
+    assert!(matches!(
+        draft.check().unwrap_err()[..],
+        [Refusal::MayBeInUse { .. }]
+    ));
+    draft.reviewed(get(&view, "ltm rule", "/A/route")).unwrap();
+    assert_eq!(draft.check(), Ok(()));
+
+    let some = Coverage::Kinds([Kind::new("ltm virtual"), Kind::new("ltm pool")].into());
+    let part = View::build("lab", &schema(), some, inputs()).unwrap();
+    let pool = get(&part, "ltm pool", "/B/web");
+    assert!(!pool.users_known());
+    let mut draft = part.draft();
+    draft.delete(pool).unwrap();
+    assert!(matches!(
+        draft.check().unwrap_err()[..],
+        [Refusal::NotProved { .. }]
+    ));
+}
+
+#[test]
+fn a_default_that_is_not_stated_still_counts() {
+    let schema = Schema::new([KindSchema::new("ltm virtual")
+        .field(Field::new("destination", Form::Endpoint))
+        .field(Field::new("source", Form::Network).omitted("0.0.0.0/0"))
+        .field(Field::new("vlans-enabled", Form::Flag).omitted("false"))
+        .unique(&["destination", "source", "vlans-enabled"])]);
+    let old = Input::new("ltm virtual", "/A/old")
+        .word("destination", "/A/10.0.0.1%5:443")
+        .word("source", "0.0.0.0%5/0")
+        .word("vlans-enabled", "false");
+    let view = View::build("lab", &schema, Coverage::Everything, vec![old]).unwrap();
+    let conflicts = |source: Option<&str>, vlans: Option<bool>| {
+        let mut draft = view.draft();
+        let new = draft.add("ltm virtual", "/B/new").unwrap();
+        let end: Endpoint = "10.0.0.1%5:443".parse().unwrap();
+        draft.set(&new, "destination", end).unwrap();
+        if let Some(source) = source {
+            draft.set(&new, "source", source).unwrap();
+        }
+        if let Some(vlans) = vlans {
+            draft.set(&new, "vlans-enabled", vlans).unwrap();
+        }
+        draft.check().is_err()
+    };
+    assert!(conflicts(None, None));
+    assert!(conflicts(Some("0.0.0.0/0"), Some(false)));
+    assert!(!conflicts(Some("10.0.0.0%5/8"), None));
+    assert!(!conflicts(None, Some(true)));
+}
+
+#[test]
+fn objects_from_elsewhere_and_wrong_kinds_are_refused() {
+    let (one, two) = (view(), view());
+    let server = get(&one, "ltm virtual", "/A/checkout");
+    let other = get(&two, "ltm pool", "/A/green");
+    let mut draft = one.draft();
+    let expected = EditError::OtherView(ObjectRef::new("ltm pool", "/A/green"));
+    assert_eq!(
+        draft.link(server, "default-pool", [other]),
+        Err(expected.clone())
+    );
+    assert_eq!(draft.rename(other, "/A/x"), Err(expected));
+    let added: Handle = one.draft().add("ltm pool", "/A/new").unwrap();
+    assert_eq!(
+        draft.link(server, "default-pool", [&added]),
+        Err(EditError::OtherDraft)
+    );
+    assert!(matches!(
+        draft.link(server, "default-pool", [server]),
+        Err(EditError::WrongLink { .. })
+    ));
+    assert!(matches!(
+        draft.set(server, "destination", "nowhere"),
+        Err(EditError::WrongValue { .. })
+    ));
+    assert!(matches!(
+        draft.set(server, "pol", "x"),
+        Err(EditError::NoSuchField { .. })
+    ));
+    assert!(matches!(
+        draft.add("ltm policy", "/A/p"),
+        Err(EditError::UnknownKind(_))
+    ));
+    assert_eq!(draft.check(), Ok(()));
+}
+
+#[test]
+fn objects_can_be_added_and_linked() {
+    let view = view();
+    let mut draft = view.draft();
+    let pool = draft.add("ltm pool", "/A/blue").unwrap();
+    let node = get(&view, "ltm node", "/Common/web2");
+    let member = draft.add_part(&pool, MEMBER, node, 8080).unwrap();
+    draft.set(&member, "ratio", 3).unwrap();
+    let server = get(&view, "ltm virtual", "/A/checkout");
+    draft.link(server, "default-pool", [&pool]).unwrap();
+    draft.clear(server, "rules").unwrap();
+    assert_eq!(draft.check(), Ok(()));
+    let entry = draft.entry(server).unwrap();
+    let parts = entry.link("default-pool").unwrap().parts();
+    assert_eq!(parts[0].name().as_deref(), Some("/Common/web2:8080"));
+    assert!(entry.links("rules").unwrap().is_empty());
+    draft.delete(&pool).unwrap();
+    assert_eq!(
+        messages(draft.check()),
+        ["ltm pool /A/blue is in use by ltm virtual /A/checkout (default-pool)"]
+    );
+}

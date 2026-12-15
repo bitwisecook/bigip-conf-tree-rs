@@ -1,0 +1,866 @@
+// Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
+// SPDX-License-Identifier: MIT
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    error::Error,
+    fmt,
+    hash::{Hash, Hasher},
+    sync::Arc,
+};
+
+use crate::{
+    Draft, Form, Input, Kind, KindSchema, ObjectRef, Schema, Value,
+    graph::{Graph, Link, Name, Node, NodeId, Target, Via},
+    name::{candidates, candidates_in_code, folder, split_port},
+};
+
+/// How much was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Coverage {
+    /// A whole configuration, in every partition. Kinds of which BIG-IP supplies
+    /// some itself still do not count as read in full.
+    Everything,
+    /// These kinds, each read in full in every partition.
+    Kinds(BTreeSet<Kind>),
+}
+
+/// Why objects do not make a view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuildError {
+    /// Two objects have the same kind, name and parent.
+    Twice(ObjectRef),
+    /// The object at this place refers to one that is not there.
+    Broken(usize),
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Twice(object) => write!(f, "{object} was read twice"),
+            Self::Broken(index) => write!(f, "object {index} refers to one that is not there"),
+        }
+    }
+}
+
+impl Error for BuildError {}
+
+/// Why a link does not lead to an object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reason {
+    /// The field is not set.
+    NotConfigured,
+    /// Every kind it could have been was read, and none has that name.
+    NotFound,
+    /// Something it could have been was not read.
+    NotLoaded,
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotConfigured => "not configured",
+            Self::NotFound => "not found",
+            Self::NotLoaded => "not loaded",
+        })
+    }
+}
+
+/// A link that could not be followed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkError {
+    /// The object with the link.
+    pub object: ObjectRef,
+    /// The field that holds it.
+    pub field: Box<str>,
+    /// The name it gives, if it is set.
+    pub target: Option<Box<str>>,
+    /// The kinds it could have been.
+    pub kinds: Vec<Kind>,
+    /// What went wrong.
+    pub reason: Reason,
+}
+
+impl fmt::Display for LinkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.object, self.field)?;
+        if let Some(target) = &self.target {
+            write!(f, " -> {target}")?;
+        }
+        write!(f, ": {}", self.reason)
+    }
+}
+
+impl Error for LinkError {}
+
+/// The objects that one load returned. It never changes, and cloning it is cheap.
+#[derive(Clone)]
+pub struct View(Arc<Inner>);
+
+struct Inner {
+    authority: Box<str>,
+    schema: Schema,
+    coverage: Coverage,
+    nodes: Vec<Node>,
+    references: Vec<ObjectRef>,
+    index: HashMap<ObjectRef, NodeId>,
+    parts: Vec<Vec<NodeId>>,
+    users: Vec<Vec<NodeId>>,
+}
+
+impl View {
+    /// Join what a source returned into one view.
+    ///
+    /// The result does not depend on the order of `inputs`. BIG-IP repeats names
+    /// within a few kinds. If the schema does not describe such a kind, nothing
+    /// tells the objects apart, so they become one that cannot be changed.
+    ///
+    /// # Errors
+    /// Refuses two objects of a described kind with the same name and parent.
+    pub fn build(
+        authority: &str,
+        schema: &Schema,
+        coverage: Coverage,
+        inputs: Vec<Input>,
+    ) -> Result<Self, BuildError> {
+        let mut nodes = vec![];
+        let mut read = vec![];
+        flatten(inputs, schema, None, &mut nodes, &mut read);
+        let names = Names::new(&nodes);
+        let mut joined = Vec::with_capacity(nodes.len());
+        let mut texts = Vec::with_capacity(nodes.len());
+        for (index, input) in read.into_iter().enumerate() {
+            let (fields, text) = names.join(schema, &nodes, NodeId::at(index), input);
+            joined.push(fields);
+            texts.push(text);
+        }
+        // Short names in code depend on who uses it, so every other link is first.
+        let mut homes: HashMap<NodeId, BTreeSet<&str>> = HashMap::new();
+        for (index, (_, _, links)) in joined.iter().enumerate() {
+            for link in links {
+                if let Target::Object(code) = link.target
+                    && texts[code.index()].code.is_some()
+                    && let Some(folder) = own_folder(&nodes, NodeId::at(index))
+                {
+                    homes.entry(code).or_default().insert(folder);
+                }
+            }
+        }
+        let mentions = Mentions::new(&nodes);
+        for (index, (text, (_, _, links))) in texts.iter().zip(&mut joined).enumerate() {
+            let id = NodeId::at(index);
+            let own = || [own_folder(&nodes, id).unwrap_or("/Common")].into();
+            let within = homes.remove(&id).unwrap_or_else(own);
+            mentions.link(&names, id, text, &within, links);
+        }
+        for (node, (name, values, links)) in nodes.iter_mut().zip(joined) {
+            node.name = name;
+            node.values = values;
+            node.links = links;
+        }
+        Self::from_nodes(authority, schema, coverage, nodes)
+    }
+
+    /// Make a view again from the objects of an earlier one, in the same order.
+    /// It is for passing a view to another process.
+    ///
+    /// # Errors
+    /// Refuses two objects with the same name, and a position that has no object
+    /// or an owner that does not come first.
+    pub fn from_nodes(
+        authority: &str,
+        schema: &Schema,
+        coverage: Coverage,
+        nodes: Vec<Node>,
+    ) -> Result<Self, BuildError> {
+        for (index, node) in nodes.iter().enumerate() {
+            let source = match &node.name {
+                Name::WithPort { object, .. } => Some(*object),
+                _ => None,
+            };
+            let named = |id: &NodeId| {
+                matches!(nodes.get(id.index()).map(|n| &n.name), Some(Name::Given(_)))
+            };
+            let exists = |link: &Link| match link.target {
+                Target::Object(id) => id.index() < nodes.len(),
+                Target::Missing { .. } => true,
+            };
+            let owned = node.parent.is_none_or(|owner| owner.index() < index);
+            if !owned || !node.links.iter().all(exists) || !source.iter().all(named) {
+                return Err(BuildError::Broken(index));
+            }
+        }
+        let mut inner = Inner {
+            authority: authority.into(),
+            schema: schema.clone(),
+            coverage,
+            references: Vec::with_capacity(nodes.len()),
+            index: HashMap::with_capacity(nodes.len()),
+            parts: vec![vec![]; nodes.len()],
+            users: vec![vec![]; nodes.len()],
+            nodes,
+        };
+        for id in inner.ids() {
+            let reference = inner.reference_of(id).expect("every position has a node");
+            if inner.index.insert(reference.clone(), id).is_some() {
+                return Err(BuildError::Twice(reference));
+            }
+            inner.references.push(reference);
+            let node = &inner.nodes[id.index()];
+            if let Some(parent) = node.parent {
+                inner.parts[parent.index()].push(id);
+            }
+            for link in &node.links {
+                if let Target::Object(target) = link.target {
+                    let users = &mut inner.users[target.index()];
+                    if users.last() != Some(&id) {
+                        users.push(id);
+                    }
+                }
+            }
+        }
+        Ok(Self(Arc::new(inner)))
+    }
+
+    /// The device or archive that was read.
+    #[must_use]
+    pub fn authority(&self) -> &str {
+        &self.0.authority
+    }
+
+    /// What is known about each kind.
+    #[must_use]
+    pub fn schema(&self) -> &Schema {
+        &self.0.schema
+    }
+
+    /// How much was read.
+    #[must_use]
+    pub fn coverage(&self) -> &Coverage {
+        &self.0.coverage
+    }
+
+    /// Whether every object of a kind or family was read.
+    #[must_use]
+    pub fn is_complete(&self, kind: &Kind) -> bool {
+        match &self.0.coverage {
+            Coverage::Everything => !self.0.schema.supplied.iter().any(|s| kind.is(s)),
+            Coverage::Kinds(kinds) => kinds.iter().any(|read| kind.is(read)),
+        }
+    }
+
+    /// Find an object.
+    #[must_use]
+    pub fn get(&self, reference: &ObjectRef) -> Option<Object<'_>> {
+        self.0
+            .index
+            .get(reference)
+            .map(|&id| Object { view: self, id })
+    }
+
+    /// Every object, including parts, in order of kind and name.
+    pub fn objects(&self) -> impl Iterator<Item = Object<'_>> {
+        self.ids().into_iter().map(|id| Object { view: self, id })
+    }
+
+    /// Every object of a kind or family.
+    pub fn of_kind(&self, kind: &Kind) -> impl Iterator<Item = Object<'_>> {
+        self.objects().filter(move |object| object.kind().is(kind))
+    }
+
+    /// Start changing a copy. The view itself does not change.
+    #[must_use]
+    pub fn draft(&self) -> Draft {
+        Draft::new(self)
+    }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.nodes.len()
+    }
+
+    /// Objects with at least one link to this one.
+    pub(crate) fn users_of(&self, id: NodeId) -> &[NodeId] {
+        self.0.users.get(id.index()).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn parts_of(&self, id: NodeId) -> &[NodeId] {
+        self.0.parts.get(id.index()).map_or(&[], Vec::as_slice)
+    }
+
+    /// Why an object that could be any of these kinds is not here.
+    #[must_use]
+    pub fn reason(&self, kinds: &[Kind]) -> Reason {
+        if !kinds.is_empty() && kinds.iter().all(|kind| self.is_complete(kind)) {
+            Reason::NotFound
+        } else {
+            Reason::NotLoaded
+        }
+    }
+
+    /// What was not read that could use an object of this kind. `None` means
+    /// that nothing is missing. An empty list means that the users of the kind
+    /// have not been reviewed, so only a whole configuration would do.
+    #[must_use]
+    pub fn unread_users(&self, kind: &Kind) -> Option<Vec<Kind>> {
+        if self.0.coverage == Coverage::Everything {
+            return None;
+        }
+        let reviewed = self.0.schema.get(kind).and_then(|k| k.users.as_ref());
+        let Some(users) = reviewed else {
+            return Some(vec![]);
+        };
+        let missing: Vec<_> = users
+            .iter()
+            .filter(|user| !self.is_complete(user))
+            .cloned()
+            .collect();
+        (!missing.is_empty()).then_some(missing)
+    }
+}
+
+impl Graph for Inner {
+    fn node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(id.index())
+    }
+
+    fn ids(&self) -> Vec<NodeId> {
+        (0..self.nodes.len()).map(NodeId::at).collect()
+    }
+}
+
+impl Graph for View {
+    fn node(&self, id: NodeId) -> Option<&Node> {
+        self.0.node(id)
+    }
+
+    fn ids(&self) -> Vec<NodeId> {
+        self.0.ids()
+    }
+}
+
+impl fmt::Debug for View {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<view of {}: {} objects>", self.authority(), self.len())
+    }
+}
+
+/// One object in a view. It is a position, so it is cheap to copy.
+#[derive(Clone, Copy)]
+pub struct Object<'v> {
+    view: &'v View,
+    id: NodeId,
+}
+
+impl<'v> Object<'v> {
+    fn node(self) -> &'v Node {
+        &self.view.0.nodes[self.id.index()]
+    }
+
+    fn at(self, id: NodeId) -> Self {
+        Self { id, ..self }
+    }
+
+    /// The view it belongs to.
+    #[must_use]
+    pub fn view(self) -> &'v View {
+        self.view
+    }
+
+    /// What it is.
+    #[must_use]
+    pub fn kind(self) -> &'v Kind {
+        &self.node().kind
+    }
+
+    /// Its full name, if it has one.
+    #[must_use]
+    pub fn name(self) -> Option<&'v str> {
+        self.reference().name.as_deref()
+    }
+
+    /// Its kind, name and parent.
+    #[must_use]
+    pub fn reference(self) -> &'v ObjectRef {
+        &self.view.0.references[self.id.index()]
+    }
+
+    /// Its position, for packages that work on the whole graph.
+    #[must_use]
+    pub fn id(self) -> NodeId {
+        self.id
+    }
+
+    /// The object it is part of.
+    #[must_use]
+    pub fn parent(self) -> Option<Self> {
+        self.node().parent.map(|id| self.at(id))
+    }
+
+    /// Objects that are part of it, such as a pool's members.
+    pub fn parts(self) -> impl Iterator<Item = Self> + use<'v> {
+        let parts = self.view.parts_of(self.id);
+        parts.iter().map(move |&id| self.at(id))
+    }
+
+    /// A field that is not a link, if it is set.
+    #[must_use]
+    pub fn value(self, field: &str) -> Option<&'v Value> {
+        self.node().values.get(field)
+    }
+
+    /// Every field that is set and is not a link.
+    pub fn values(self) -> impl Iterator<Item = (&'v str, &'v Value)> + use<'v> {
+        self.node()
+            .values
+            .iter()
+            .map(|(name, value)| (&**name, value))
+    }
+
+    /// Follow a field that links to one object.
+    ///
+    /// # Errors
+    /// Says whether the field is not set, or its target not found or not loaded.
+    pub fn link(self, field: &str) -> Result<Self, LinkError> {
+        follow(self.view, self.view, self.id, field)
+            .and_then(|found| found.into_iter().next().ok_or_else(|| self.unset(field)))
+            .map(|id| self.at(id))
+    }
+
+    /// Follow a field that links to several objects. An unset field gives none.
+    ///
+    /// # Errors
+    /// Fails if any one of them cannot be followed.
+    pub fn links(self, field: &str) -> Result<Vec<Self>, LinkError> {
+        let found = follow(self.view, self.view, self.id, field)?;
+        Ok(found.into_iter().map(|id| self.at(id)).collect())
+    }
+
+    /// Follow each link of a field by itself, so one that fails hides no other.
+    pub fn link_states(self, field: &'v str) -> impl Iterator<Item = Result<Self, LinkError>> + 'v {
+        states(self.view, self.view, self.id, field).map(move |found| found.map(|id| self.at(id)))
+    }
+
+    fn unset(self, field: &str) -> LinkError {
+        not_configured(self.reference().clone(), field)
+    }
+
+    /// Everything that uses it. An empty list is not a proof: see
+    /// [`users_known`](Self::users_known).
+    pub fn used_by(self) -> impl Iterator<Item = Use<'v>> + use<'v> {
+        let users = self.view.users_of(self.id).iter();
+        users.flat_map(move |&user| {
+            let links = self.view.0.nodes[user.index()].links.iter();
+            links
+                .filter(move |link| link.target == Target::Object(self.id))
+                .map(move |link| Use {
+                    object: self.at(user),
+                    field: &link.field,
+                    via: link.via,
+                })
+        })
+    }
+
+    /// Whether everything that could use it was read.
+    #[must_use]
+    pub fn users_known(self) -> bool {
+        self.view.unread_users(self.kind()).is_none()
+    }
+
+    /// A value that keeps the view, for async code and other threads.
+    #[must_use]
+    pub fn shared(self) -> Shared {
+        Shared {
+            view: self.view.clone(),
+            id: self.id,
+        }
+    }
+}
+
+impl PartialEq for Object<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.view.same(other.view)
+    }
+}
+
+impl Eq for Object<'_> {}
+
+impl Hash for Object<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+impl fmt::Display for Object<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.reference().fmt(f)
+    }
+}
+
+impl fmt::Debug for Object<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.reference(), f)
+    }
+}
+
+/// One use of an object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Use<'v> {
+    /// What uses it.
+    pub object: Object<'v>,
+    /// The field that holds the link.
+    pub field: &'v str,
+    /// How the link was found.
+    pub via: Via,
+}
+
+/// An [`Object`] that keeps its whole view in memory.
+#[derive(Clone, Debug)]
+pub struct Shared {
+    view: View,
+    id: NodeId,
+}
+
+impl Shared {
+    /// The object itself.
+    #[must_use]
+    pub fn get(&self) -> Object<'_> {
+        Object {
+            view: &self.view,
+            id: self.id,
+        }
+    }
+}
+
+/// An object given to a draft. It remembers the view or draft it came from.
+#[derive(Clone, Debug)]
+pub struct Handle {
+    pub(crate) owner: Owner,
+    pub(crate) id: NodeId,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Owner {
+    View(View),
+    Draft(Arc<()>),
+}
+
+impl From<Object<'_>> for Handle {
+    fn from(object: Object<'_>) -> Self {
+        Self {
+            owner: Owner::View(object.view.clone()),
+            id: object.id,
+        }
+    }
+}
+
+impl From<&Shared> for Handle {
+    fn from(shared: &Shared) -> Self {
+        shared.get().into()
+    }
+}
+
+impl From<&Handle> for Handle {
+    fn from(handle: &Handle) -> Self {
+        handle.clone()
+    }
+}
+
+/// The targets of one field, or the first reason why one cannot be followed.
+pub(crate) fn follow(
+    graph: &impl Graph,
+    view: &View,
+    id: NodeId,
+    field: &str,
+) -> Result<Vec<NodeId>, LinkError> {
+    states(graph, view, id, field).collect()
+}
+
+/// Each target of one field, or why it cannot be followed.
+fn states<'g>(
+    graph: &'g impl Graph,
+    view: &'g View,
+    id: NodeId,
+    field: &'g str,
+) -> impl Iterator<Item = Result<NodeId, LinkError>> + 'g {
+    let links = graph.node(id).map_or(&[][..], |node| &node.links);
+    let links = links
+        .iter()
+        .filter(move |link| link.via == Via::Field && &*link.field == field);
+    links.map(move |link| match &link.target {
+        Target::Object(id) => Ok(*id),
+        Target::Missing { name, kinds } => Err(LinkError {
+            object: graph.reference_of(id).expect("the object exists"),
+            field: field.into(),
+            target: Some(name.clone()),
+            kinds: kinds.clone(),
+            reason: view.reason(kinds),
+        }),
+    })
+}
+
+pub(crate) fn not_configured(object: ObjectRef, field: &str) -> LinkError {
+    LinkError {
+        object,
+        field: field.into(),
+        target: None,
+        kinds: vec![],
+        reason: Reason::NotConfigured,
+    }
+}
+
+/// Give every object a position, owners before their parts, sorted so that the
+/// reading order does not matter.
+fn flatten(
+    mut inputs: Vec<Input>,
+    schema: &Schema,
+    parent: Option<NodeId>,
+    nodes: &mut Vec<Node>,
+    read: &mut Vec<Input>,
+) {
+    inputs.sort_by(|a, b| (&a.kind, &a.name, &a.unread).cmp(&(&b.kind, &b.name, &b.unread)));
+    let mut inputs = inputs.into_iter().peekable();
+    while let Some(mut input) = inputs.next() {
+        let mut repeated = false;
+        if schema.get(&input.kind).is_none() {
+            let same = |other: &Input| (&other.kind, &other.name) == (&input.kind, &input.name);
+            let mut more = vec![];
+            while let Some(other) = inputs.next_if(same) {
+                more.extend(other.unread);
+                repeated = true;
+            }
+            input.unread.extend(more);
+        }
+        let id = NodeId::at(nodes.len());
+        let parts = std::mem::take(&mut input.parts);
+        nodes.push(Node {
+            kind: input.kind.clone(),
+            name: input.name.clone().map_or(Name::Nameless, Name::Given),
+            parent,
+            values: BTreeMap::new(),
+            links: vec![],
+            repeated,
+        });
+        read.push(input);
+        flatten(parts, schema, Some(id), nodes, read);
+    }
+}
+
+/// Objects that are not part of another, by full name.
+struct Names<'n>(HashMap<&'n str, Vec<(&'n Kind, NodeId)>>);
+
+type Joined = (Name, BTreeMap<Arc<str>, Value>, Vec<Link>);
+
+/// What is searched for names.
+struct Text {
+    code: Option<Box<str>>,
+    unread: Vec<Box<str>>,
+}
+
+impl<'n> Names<'n> {
+    fn new(nodes: &'n [Node]) -> Self {
+        let mut names: HashMap<_, Vec<_>> = HashMap::new();
+        for (index, node) in nodes.iter().enumerate() {
+            if let (Name::Given(name), None) = (&node.name, node.parent) {
+                let found = names.entry(&**name).or_default();
+                found.push((&node.kind, NodeId::at(index)));
+            }
+        }
+        Self(names)
+    }
+
+    /// The only place where a name becomes an object.
+    fn resolve(&self, text: &str, within: &str, kinds: &[Kind]) -> Target<NodeId> {
+        let names = candidates(text, within);
+        for name in &names {
+            for (kind, id) in self.0.get(name.as_str()).into_iter().flatten() {
+                if kinds.iter().any(|wanted| kind.is(wanted)) {
+                    return Target::Object(*id);
+                }
+            }
+        }
+        Target::Missing {
+            name: names[0].as_str().into(),
+            kinds: kinds.to_vec(),
+        }
+    }
+
+    fn join(
+        &self,
+        schema: &Schema,
+        nodes: &[Node],
+        id: NodeId,
+        mut input: Input,
+    ) -> (Joined, Text) {
+        let within = own_folder(nodes, id).unwrap_or("/Common");
+        let mut name = nodes[id.index()].name.clone();
+        let mut values = BTreeMap::new();
+        let mut links = vec![];
+        let empty = KindSchema::new(input.kind.as_str());
+        let known = schema.get(&input.kind).unwrap_or(&empty);
+        if let (Some(field), Name::Given(text)) = (&known.named_after, &name)
+            && let Some((first, port)) = split_port(text)
+            && let Some(form) = known.get(field).map(|field| &field.form)
+        {
+            let target = self.resolve(first, within, form.targets());
+            if let Target::Object(object) = target {
+                let port = port.into();
+                name = Name::WithPort { object, port };
+            }
+            links.push(Link {
+                field: field.clone(),
+                target,
+                via: Via::Field,
+            });
+        }
+        for field in &known.fields {
+            let word = input.words.remove(&*field.name);
+            let mut names: Vec<Box<str>> = input.lists.remove(&*field.name).unwrap_or_default();
+            match (&field.form, word) {
+                (Form::Monitors(_), Some(text)) => {
+                    let (rule, monitors) = monitors(&text);
+                    names = monitors;
+                    if let Some(rule) = rule {
+                        values.insert(field.name.clone(), rule);
+                    }
+                }
+                (form, Some(text)) if !form.targets().is_empty() => names.push(text),
+                (form, Some(text)) => {
+                    values.insert(field.name.clone(), form.read(&text));
+                }
+                (_, None) => {}
+            }
+            for text in names.iter().filter(|text| !matches!(&***text, "" | "none")) {
+                let link = Link {
+                    field: field.name.clone(),
+                    target: self.resolve(text, within, field.form.targets()),
+                    via: Via::Field,
+                };
+                if !links.contains(&link) {
+                    links.push(link);
+                }
+            }
+        }
+        // A source that fills in a field nobody described must not hide a use.
+        let spare = input.words.into_values();
+        input.unread.extend(spare);
+        input.unread.extend(input.lists.into_values().flatten());
+        let text = Text {
+            code: input.code,
+            unread: input.unread,
+        };
+        ((name, values, links), text)
+    }
+}
+
+/// The folder of an object, or of what it is part of.
+fn own_folder(nodes: &[Node], id: NodeId) -> Option<&str> {
+    let node = &nodes[id.index()];
+    match (&node.name, node.parent) {
+        (_, Some(parent)) => own_folder(nodes, parent),
+        (Name::Given(name), None) => folder(name),
+        _ => None,
+    }
+}
+
+/// Finds names in text that nobody has described.
+struct Mentions {
+    /// Full names that a word cannot hold.
+    spaced: Vec<(Box<str>, NodeId)>,
+}
+
+impl Mentions {
+    fn new(nodes: &[Node]) -> Self {
+        let mut spaced = vec![];
+        for (index, node) in nodes.iter().enumerate() {
+            if let (Name::Given(name), None) = (&node.name, node.parent)
+                && name.starts_with('/')
+                && name.contains(is_break)
+            {
+                spaced.push((name.clone(), NodeId::at(index)));
+            }
+        }
+        Self { spaced }
+    }
+
+    /// Add a link to everything that the text of an object names.
+    fn link(
+        &self,
+        names: &Names<'_>,
+        id: NodeId,
+        text: &Text,
+        within: &BTreeSet<&str>,
+        links: &mut Vec<Link>,
+    ) {
+        let mut seen: BTreeSet<_> = links.iter().map(|link| link.target.clone()).collect();
+        seen.insert(Target::Object(id));
+        let none = BTreeSet::new();
+        let code = text.code.iter().map(|code| (Link::CODE, code, within));
+        let unread = text.unread.iter().map(|text| ("other", text, &none));
+        for (field, text, within) in code.chain(unread) {
+            for target in self.find(names, text, within) {
+                let target = Target::Object(target);
+                if seen.insert(target.clone()) {
+                    links.push(Link {
+                        field: field.into(),
+                        target,
+                        via: Via::Text,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Every object that `text` could name. A short name is looked up from each
+    /// folder in `within`, and all its matches count.
+    fn find(&self, names: &Names<'_>, text: &str, within: &BTreeSet<&str>) -> Vec<NodeId> {
+        let mut found = BTreeSet::new();
+        for word in text.split(is_break).filter(|word| !word.is_empty()) {
+            let without_port = split_port(word).map(|(name, _)| name);
+            for word in [Some(word), without_port].into_iter().flatten() {
+                let possible: BTreeSet<_> = if word.starts_with('/') {
+                    [word.to_owned()].into()
+                } else {
+                    let folders = within.iter();
+                    folders.flat_map(|f| candidates_in_code(word, f)).collect()
+                };
+                let objects = possible.iter().filter_map(|name| names.0.get(&**name));
+                found.extend(objects.flatten().map(|(_, id)| *id));
+            }
+        }
+        let spaced = self
+            .spaced
+            .iter()
+            .filter(|(name, _)| text.contains(&**name));
+        found.extend(spaced.map(|(_, id)| *id));
+        found.into_iter().collect()
+    }
+}
+
+fn is_break(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '{' | '}' | '[' | ']' | '"' | '\'' | ';' | ',' | '(' | ')'
+        )
+}
+
+/// Split `a and b` or `min 1 of { a b }` into its rule and its monitors.
+fn monitors(text: &str) -> (Option<Value>, Vec<Box<str>>) {
+    let mut words: Vec<_> = text
+        .split(|c: char| c.is_whitespace() || matches!(c, '{' | '}'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut rule = None;
+    if let ["min", count, "of", ..] = words[..] {
+        rule = count.parse().ok().map(Value::Integer);
+        words.drain(..3);
+    } else if words == ["default"] {
+        return (Some("default".into()), vec![]);
+    }
+    words.retain(|word| *word != "and");
+    (rule, words.into_iter().map(Into::into).collect())
+}

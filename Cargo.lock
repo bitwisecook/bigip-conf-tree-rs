@@ -21,6 +21,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 name = "bigip-conf-tree"
 version = "0.1.0"
 dependencies = [
+ "bigip-object",
  "serde",
  "serde_json",
  "tcl-core-types",
@@ -30,6 +31,10 @@ dependencies = [
  "tcl-registry",
  "thiserror",
 ]
+
+[[package]]
+name = "bigip-object"
+version = "0.1.0"
 
 [[package]]
 name = "bitflags"

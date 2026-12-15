@@ -11,6 +11,7 @@ pub mod graph;
 pub mod jsonfmt;
 pub mod links;
 pub mod model;
+pub mod objects;
 pub mod parser;
 pub mod profile_graph;
 pub mod range;

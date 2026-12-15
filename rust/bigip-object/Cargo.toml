@@ -1,0 +1,16 @@
+# Copyright (C) 2026 James Deucker (bitwisecook) <https:#github.com/bitwisecook>
+# SPDX-License-Identifier: MIT
+
+[package]
+name = "bigip-object"
+publish.workspace = true
+description = "BIG-IP objects, names, links and drafts, independent of how they were read"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true

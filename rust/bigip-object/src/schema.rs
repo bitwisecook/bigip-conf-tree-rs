@@ -1,0 +1,253 @@
+// Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
+// SPDX-License-Identifier: MIT
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use crate::{Kind, Value};
+
+/// How a field's text is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// Any text.
+    Text,
+    /// A whole number.
+    Integer,
+    /// On or off.
+    Flag,
+    /// An address without a port.
+    Address,
+    /// An address with a port.
+    Endpoint,
+    /// A network that limits another address, such as a virtual's source. It is
+    /// kept as text, and any route domain in it repeats the other address's.
+    Network,
+    /// One object of these kinds.
+    Link(Vec<Kind>),
+    /// Several objects of these kinds, in order.
+    Links(Vec<Kind>),
+    /// Monitors joined by `and`, or `min 1 of { ... }`. The links are the
+    /// monitors. The value is the number after `min`, or the word `default`.
+    Monitors(Vec<Kind>),
+    /// Objects that are part of this one.
+    Parts(Kind),
+}
+
+impl Form {
+    /// One object of a single kind or family.
+    #[must_use]
+    pub fn link(kind: &str) -> Self {
+        Self::Link(vec![Kind::new(kind)])
+    }
+
+    /// The kinds that the field can point to. Empty for other fields.
+    #[must_use]
+    pub fn targets(&self) -> &[Kind] {
+        match self {
+            Self::Link(kinds) | Self::Links(kinds) | Self::Monitors(kinds) => kinds,
+            _ => &[],
+        }
+    }
+
+    /// Read text as this form. Text that does not fit is kept as it is.
+    #[must_use]
+    pub fn read(&self, text: &str) -> Value {
+        match self {
+            Self::Integer => text.parse().ok().map(Value::Integer),
+            Self::Flag => match text {
+                "true" | "enabled" | "yes" => Some(Value::Flag(true)),
+                "false" | "disabled" | "no" => Some(Value::Flag(false)),
+                _ => None,
+            },
+            Self::Address => text
+                .rsplit('/')
+                .next()
+                .and_then(|leaf| leaf.parse().ok())
+                .map(Value::Address),
+            Self::Endpoint => text.parse().ok().map(Value::Endpoint),
+            _ => None,
+        }
+        .unwrap_or_else(|| Value::Text(text.into()))
+    }
+
+    /// Whether a value can be written to a field of this form.
+    #[must_use]
+    pub fn accepts(&self, value: &Value) -> bool {
+        matches!(
+            (self, value),
+            (Self::Text | Self::Network, Value::Text(_))
+                | (Self::Integer | Self::Monitors(_), Value::Integer(_))
+                | (Self::Flag, Value::Flag(_))
+                | (Self::Address, Value::Address(_))
+                | (Self::Endpoint, Value::Endpoint(_))
+        )
+    }
+}
+
+/// One field of a kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Field {
+    /// The catalogue's name, which wrappers use.
+    pub name: Arc<str>,
+    /// The name in configuration text.
+    pub tmsh: Box<str>,
+    /// The name in a REST reply.
+    pub rest: Box<str>,
+    /// How to read it.
+    pub form: Form,
+    /// For a flag with two keywords, such as `enabled` and `disabled`, the one
+    /// that means false: first in configuration text, then in REST.
+    pub opposite: Option<(Box<str>, Box<str>)>,
+    /// The value that configuration text leaves out. REST always gives it.
+    pub omitted: Option<Box<str>>,
+    /// Whether it can be set only when the object is created.
+    pub fixed: bool,
+}
+
+impl Field {
+    /// A value in the form that tells two objects apart. `None` if it is what
+    /// BIG-IP uses when nothing is set.
+    pub(crate) fn distinct(&self, value: &Value) -> Option<Value> {
+        let value = match value {
+            Value::Text(text) if self.form == Form::Network => {
+                let (address, prefix) = text.split_once('/').unwrap_or((text, ""));
+                if prefix == "0" {
+                    return None;
+                }
+                let address = address.split('%').next().unwrap_or_default();
+                format!("{address}/{prefix}").as_str().into()
+            }
+            value => value.clone(),
+        };
+        let omitted = self.omitted.as_ref().map(|text| self.form.read(text));
+        (omitted.as_ref() != Some(&value)).then_some(value)
+    }
+
+    /// A field with the same name everywhere.
+    #[must_use]
+    pub fn new(name: &str, form: Form) -> Self {
+        Self {
+            name: name.into(),
+            tmsh: name.into(),
+            rest: name.into(),
+            form,
+            opposite: None,
+            omitted: None,
+            fixed: false,
+        }
+    }
+
+    /// Use different names in configuration text and in REST.
+    #[must_use]
+    pub fn named(mut self, tmsh: &str, rest: &str) -> Self {
+        self.tmsh = tmsh.into();
+        self.rest = rest.into();
+        self
+    }
+
+    /// Name the keyword that means false.
+    #[must_use]
+    pub fn opposite(mut self, tmsh: &str, rest: &str) -> Self {
+        self.opposite = Some((tmsh.into(), rest.into()));
+        self
+    }
+
+    /// State the value that configuration text leaves out.
+    #[must_use]
+    pub fn omitted(mut self, text: &str) -> Self {
+        self.omitted = Some(text.into());
+        self
+    }
+
+    /// Mark as settable only at creation.
+    #[must_use]
+    pub fn fixed(mut self) -> Self {
+        self.fixed = true;
+        self
+    }
+}
+
+/// What is known about one kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KindSchema {
+    /// The kind described.
+    pub kind: Kind,
+    /// Its fields, in the order to show them.
+    pub fields: Vec<Field>,
+    /// The link whose target's name, with a port, forms this object's name.
+    pub named_after: Option<Arc<str>>,
+    /// Fields that cannot all be equal on two objects. An object of a kind with
+    /// any cannot be copied under another name.
+    pub unique: Vec<Arc<str>>,
+    /// The REST field that holds code. In configuration text the code is the
+    /// whole body.
+    pub code: Option<Box<str>>,
+    /// Every kind that can use this one, once somebody has reviewed the list.
+    /// Until then only a whole configuration proves that nothing uses it.
+    pub users: Option<Vec<Kind>>,
+}
+
+impl KindSchema {
+    /// A kind with no fields yet.
+    #[must_use]
+    pub fn new(kind: &str) -> Self {
+        Self {
+            kind: Kind::new(kind),
+            fields: vec![],
+            named_after: None,
+            unique: vec![],
+            code: None,
+            users: None,
+        }
+    }
+
+    /// Add a field.
+    #[must_use]
+    pub fn field(mut self, field: Field) -> Self {
+        self.fields.push(field);
+        self
+    }
+
+    /// Fields that cannot all be equal on two objects.
+    #[must_use]
+    pub fn unique(mut self, fields: &[&str]) -> Self {
+        self.unique = fields.iter().map(|&field| field.into()).collect();
+        self
+    }
+
+    /// Find a field by its catalogue name.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Field> {
+        self.fields.iter().find(|field| &*field.name == name)
+    }
+}
+
+/// The kinds that are understood well enough to read, link and change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Schema {
+    kinds: BTreeMap<Kind, KindSchema>,
+    /// Kinds of which BIG-IP supplies some itself, in files that a saved
+    /// configuration does not include.
+    pub supplied: Vec<Kind>,
+}
+
+impl Schema {
+    /// Describe a set of kinds.
+    #[must_use]
+    pub fn new(kinds: impl IntoIterator<Item = KindSchema>) -> Self {
+        Self {
+            kinds: kinds.into_iter().map(|k| (k.kind.clone(), k)).collect(),
+            supplied: vec![],
+        }
+    }
+
+    /// What is known about a kind.
+    #[must_use]
+    pub fn get(&self, kind: &Kind) -> Option<&KindSchema> {
+        self.kinds.get(kind)
+    }
+
+    /// Every kind described.
+    pub fn kinds(&self) -> impl Iterator<Item = &KindSchema> {
+        self.kinds.values()
+    }
+}
