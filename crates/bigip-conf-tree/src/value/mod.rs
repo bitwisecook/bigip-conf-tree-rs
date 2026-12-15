@@ -44,7 +44,7 @@ pub use folder::{Folder, ObjectPath};
 pub use gtm_region_member::GtmRegionMember;
 pub use ip_range::IPRange;
 pub use monitor_expression::{MonitorExpression, MonitorMode};
-pub use mutation::{ListEdit, ListTransition, ObjectMutation, ObjectTransition};
+pub use mutation::{ListEdit, ListTransition};
 pub use network::{Cidr, Network};
 pub use partition::Partition;
 pub use policy::{LtmPolicyAction, LtmPolicyCondition};

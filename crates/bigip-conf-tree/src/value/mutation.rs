@@ -1,28 +1,7 @@
 // Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
 // SPDX-License-Identifier: MIT
 
-//! Backend-independent intents for managed objects and ordered collections.
-
-/// Mutation of an object's managed projection. An update can be lowered into
-/// several field or relationship operations by the managed adapter.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ObjectMutation<T> {
-    /// Create the object with the supplied projection.
-    Create(T),
-    /// Update an existing object to the supplied projection.
-    Update(T),
-    /// Remove the object.
-    Delete,
-}
-
-/// Forward and compensating operations for the same object.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ObjectTransition<T> {
-    /// Operation requested by the plan.
-    pub forward: ObjectMutation<T>,
-    /// Operation that restores the original projection.
-    pub inverse: ObjectMutation<T>,
-}
+//! Backend-independent edits to ordered collections.
 
 /// An edit to an ordered collection.
 #[derive(Clone, Debug, Eq, PartialEq)]
