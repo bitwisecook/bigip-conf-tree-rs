@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["rust/bigip-object", "rust/bigip-conf-tree"]
+members = ["crates/*"]
 
 [workspace.package]
 publish = false

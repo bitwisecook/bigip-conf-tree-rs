@@ -697,7 +697,7 @@ mod tests {
 
     #[test]
     fn generic_objects_on_corpus() {
-        let src = include_str!("../../../../samples/bigip/bigip.conf");
+        let src = include_str!("../../../../fixtures/bigip.conf");
         let config = parse_bigip_conf(src, "Common");
         assert_eq!(config.default_partition, "Common");
         assert_eq!(config.generic_objects.len(), 28);
@@ -745,7 +745,7 @@ mod tests {
 
     #[test]
     fn typed_object_inventory_on_corpus() {
-        let src = include_str!("../../../../samples/bigip/bigip.conf");
+        let src = include_str!("../../../../fixtures/bigip.conf");
         let config = parse_bigip_conf(src, "Common");
         // Per-table counts captured from the reference parser.
         let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();

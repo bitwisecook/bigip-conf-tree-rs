@@ -1917,7 +1917,7 @@ mod tests {
     }
 
     fn config() -> crate::parser::BigipConfig {
-        let src = include_str!("../../../../samples/bigip/bigip.conf");
+        let src = include_str!("../../../../fixtures/bigip.conf");
         parse_bigip_conf(src, "Common")
     }
 

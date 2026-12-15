@@ -1,4 +1,17 @@
-# BIG-IP configuration trees
+# BIG-IP configuration
+
+These packages say what a BIG-IP configuration is. They never contact a
+device.
+
+| Package | What it does |
+|---|---|
+| [`bigip-object`](crates/bigip-object) | Names, values, links, views and drafts. Uses only the Rust standard library. |
+| [`bigip-conf-tree`](crates/bigip-conf-tree) | Parses configuration text into typed objects |
+| [`bigip-archive`](crates/bigip-archive) | Reads files, folders and UCS archives, including encrypted ones |
+
+`fixtures/` holds sample configuration for the tests.
+
+## Reading configuration text
 
 `bigip-conf-tree` parses BIG-IP configuration text into typed objects and
 builds reference graphs across configuration sources. It includes the
@@ -33,9 +46,12 @@ order. These accessors qualify local names against the virtual server's
 folder and preserve explicit cross-partition references. The source model
 also retains the original list syntax for configuration editing.
 
-[bigip-conf-rs](https://github.com/bitwisecook/bigip-conf-rs) builds on this
-crate for configuration validation, transformation and archive handling.
-Its `tcl-bigip` crate re-exports the tree modules so existing consumers
+## Who uses it
+
+[bigip-control-rs](https://github.com/bitwisecook/bigip-control-rs) uses these
+packages to read and change devices.
+[bigip-conf-rs](https://github.com/bitwisecook/bigip-conf-rs) uses them to
+check and transform configuration. Its `tcl-bigip` crate re-exports the tree modules so existing consumers
 share the same Rust types. The tree depends on pinned Tcl libraries for
 the command and profile registry, lexer and iRules reference walker.
 

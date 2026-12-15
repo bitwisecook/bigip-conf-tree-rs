@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn the_sample_configuration_links_up() {
-        let view = read(include_str!("../../../samples/bigip/bigip.conf"));
+        let view = read(include_str!("../../../fixtures/bigip.conf"));
         let get = |kind: &str, name: &str| view.get(&ObjectRef::new(kind, name)).unwrap();
         let server = get("ltm virtual", "/Common/www_vs");
         let pool = server.link("default-pool").unwrap();
