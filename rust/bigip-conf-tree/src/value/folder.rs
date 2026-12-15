@@ -199,6 +199,20 @@ impl ObjectPath {
         Ok(path)
     }
 
+    /// Qualify a relative reference in this object's folder. A qualified
+    /// reference keeps its explicit partition and folder. This is a path
+    /// operation, so the target does not need to exist in a snapshot.
+    ///
+    /// # Errors
+    /// Rejects references that do not form a canonical object path.
+    pub fn qualify_reference(&self, reference: &str) -> Result<Self, ValueError> {
+        if reference.starts_with('/') {
+            Self::parse_qualified(reference)
+        } else {
+            Self::parse_qualified(&format!("{}/{reference}", self.folder))
+        }
+    }
+
     /// Like [`ObjectPath::parse`] but returns `None` instead of erroring.
     #[must_use]
     pub fn try_parse(text: &str) -> Option<Self> {

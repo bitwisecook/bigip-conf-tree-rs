@@ -261,13 +261,18 @@ impl Endpoint {
             ));
         }
         let value = Destination::parse(text)?;
-        let port = (!value.port.spelling.is_empty()).then_some(value.port.port);
-        Ok(Self {
+        Ok(value.into())
+    }
+}
+
+impl From<Destination> for Endpoint {
+    fn from(value: Destination) -> Self {
+        Self {
             address: value.address,
             folder: value.folder,
             route_domain: value.route_domain,
-            port,
-        })
+            port: (!value.port.spelling.is_empty()).then_some(value.port.port),
+        }
     }
 }
 

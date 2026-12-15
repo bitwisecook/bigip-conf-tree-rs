@@ -26,6 +26,13 @@ for placed in &config.objects {
 }
 ```
 
+For a virtual server, `listener_endpoint()` keeps the IP family, optional
+route domain and port, including an explicit wildcard port. Use
+`default_pool_path()` and `rule_paths()` for qualified paths in attachment
+order. These accessors qualify local names against the virtual server's
+folder and preserve explicit cross-partition references. The source model
+also retains the original list syntax for configuration editing.
+
 [bigip-conf-rs](https://github.com/bitwisecook/bigip-conf-rs) builds on this
 crate for configuration validation, transformation and archive handling.
 Its `tcl-bigip` crate re-exports the tree modules so existing consumers

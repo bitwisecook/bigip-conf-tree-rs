@@ -12,6 +12,7 @@ pub mod r#gen;
 pub mod index;
 pub mod minimal;
 pub mod port_names;
+mod virtual_server;
 
 pub use enums::{DataGroupType, ProfileType};
 pub use r#gen::*;
