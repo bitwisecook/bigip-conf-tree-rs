@@ -7,7 +7,9 @@ device.
 |---|---|
 | [`bigip-object`](crates/bigip-object) | Names, values, links, views and drafts. Uses only the Rust standard library. |
 | [`bigip-conf-tree`](crates/bigip-conf-tree) | Parses configuration text into typed objects |
-| [`bigip-archive`](crates/bigip-archive) | Reads files, folders and UCS archives, including encrypted ones |
+
+Archive decoding is provided by [bigip-archive-rs](https://github.com/bitwisecook/bigip-archive-rs).
+
 
 `fixtures/` holds sample configuration for the tests.
 
