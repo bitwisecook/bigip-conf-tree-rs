@@ -37,6 +37,7 @@ mod input;
 mod kind;
 pub mod name;
 mod schema;
+mod state;
 mod value;
 mod view;
 
@@ -45,5 +46,6 @@ pub use graph::Via;
 pub use input::Input;
 pub use kind::{Kind, ObjectRef};
 pub use schema::{Field, Form, KindSchema, Schema};
+pub use state::{FieldState, Origin, UnreadReason};
 pub use value::{Address, Endpoint, Value, unescape};
 pub use view::{BuildError, Coverage, Handle, LinkError, Object, Reason, Shared, Use, View};
