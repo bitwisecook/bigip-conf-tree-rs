@@ -15,12 +15,12 @@ Archive decoding is provided by [bigip-archive-rs](https://github.com/bitwisecoo
 
 ## Reading configuration text
 
-`bigip-conf-tree` parses BIG-IP configuration text into typed objects and
-builds reference graphs across configuration sources. It includes the
-generated object model, typed property values, ordered indexes, source spans, canonical JSON,
-graph exports and document references. The profile API resolves configured
-and factory profiles on virtual servers and exposes the registry's protocol
-profile graph and namespace snapshot.
+`bigip-conf-tree` parses BIG-IP configuration text into typed objects, and
+reads one or more files into a view of `bigip-object`, with its links. It
+includes the generated object model, typed property values, ordered indexes,
+source spans, canonical JSON and document links and references. The profile
+API resolves configured and factory profiles on virtual servers and exposes the
+registry's protocol profile graph and namespace snapshot.
 
 ```rust
 use bigip_conf_tree::model::ModelObject;

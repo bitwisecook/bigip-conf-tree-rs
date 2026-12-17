@@ -7,7 +7,6 @@
 #![forbid(unsafe_code)]
 
 pub mod canonical;
-pub mod graph;
 pub mod jsonfmt;
 pub mod links;
 pub mod ltm;
