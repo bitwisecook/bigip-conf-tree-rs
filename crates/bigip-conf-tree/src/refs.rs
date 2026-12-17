@@ -14,7 +14,6 @@
 
 use tcl_lexer::{LineIndex, Utf16Col};
 
-use crate::graph::{GraphContext, build_objects_for_source};
 use crate::range::Range;
 
 /// Whether `b` is part of a BIG-IP path-shaped token (`[A-Za-z0-9_/.-]`).
@@ -121,11 +120,18 @@ pub fn references_at(
 /// an object whose identifier equals `token`. Used to drop the declaration
 /// occurrences for "references only" requests.
 fn declaration_line_spans(source: &str, token: &str) -> Vec<(u32, u32)> {
-    let ctx = GraphContext::new();
-    build_objects_for_source("", source, &ctx)
-        .into_iter()
-        .filter(|n| n.identifier == token)
-        .map(|n| (n.range.start.line, n.range.end.line))
+    let Ok(read) = crate::objects::read_view("", &[("", source)]) else {
+        return Vec::new();
+    };
+    let lines = LineIndex::new(source);
+    read.view
+        .objects()
+        .filter(|object| object.name() == Some(token))
+        .filter_map(bigip_object::Object::span)
+        .map(|span| {
+            let range = Range::from_offsets(source, &lines, span.start, span.end.saturating_sub(1));
+            (range.start.line, range.end.line)
+        })
         .collect()
 }
 

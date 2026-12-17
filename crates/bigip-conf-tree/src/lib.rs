@@ -12,6 +12,7 @@ pub mod jsonfmt;
 pub mod links;
 pub mod ltm;
 pub mod model;
+pub mod names;
 pub mod objects;
 pub mod parser;
 pub mod profile_graph;

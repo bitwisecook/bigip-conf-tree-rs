@@ -1,51 +1,36 @@
 // Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
 // SPDX-License-Identifier: MIT
 
-//! BIG-IP document links — clickable object references in `.conf` / `.scf`.
+//! BIG-IP document links: the object names in a `.conf` or `.scf` file that an
+//! editor can follow to the stanza of the object.
 //!
-//! The BIG-IP sibling of the Tcl `source` / `package require` document links:
-//! every object reference inside an `ltm` / `gtm` rule body, and every
-//! migrated TMSH property value that resolves to another object
-//! (`pool /Common/p`, `monitor /Common/m`,
-//! `profiles { /Common/clientssl { } }`), becomes a clickable link pointing
-//! at the target object's stanza in the same file.
+//! The file is read into a view, so a link and its target come from the same
+//! model as every other reader.
 //!
-//! Two engines:
+//! - **Code.** Each name that a command of an `ltm` or `gtm` rule gives, as the
+//!   iRules analyser finds it. A name that no object has still gets a link,
+//!   without a target, so the user sees what the analyser read.
+//! - **Fields.** Each link of an object to another object in the file, at the
+//!   word that names the target. Only a name that leads to an object gets a
+//!   link.
 //!
-//! - **iRule bodies** ([`extract_irules_object_references`]) — always emit a
-//!   link; the target is `None` when the reference doesn't resolve so the
-//!   user still sees the range the scanner recognised (tooltip
-//!   "… (no definition found)").
-//! - **migrated properties** (the registry pilot value-spec dispatch,
-//!   [`crate::graph::pilot_references`]) — emit a link **only** when the
-//!   reference resolves, pointing at the exact reference token.
-//!
-//! Single-file resolution: targets resolve within the open document only.
-//! Cross-file links await a workspace config index in the LSP.
+//! Targets are in the same file only.
 
+use std::collections::BTreeSet;
+
+use bigip_object::{Kind, Object, ObjectRef, Via, View, name::candidates_in_code};
 use tcl_irules::extract_irules_object_references;
 use tcl_lexer::LineIndex;
-use tcl_registry::BigipRegistry;
-use tcl_registry::bigip::default_registry;
 
-use crate::graph::{
-    GraphContext, ObjectNode, build_objects_for_source, normalise_reference_for_kind,
-    pilot_references, resolve_kind_in_configs,
-};
-use crate::parser::driver::{BigipConfig, parse_bigip_conf};
-use crate::parser::helpers::parse_properties_with_spans;
+use crate::objects::{code_kinds, irules_commands, read_view};
 use crate::range::Range;
 
-/// Default partition used when the config names none (TMSH default).
-const DEFAULT_PARTITION: &str = "Common";
-
 /// A BIG-IP document link: a source [`Range`] (inclusive end, UTF-16 columns)
-/// over the reference token, the 0-based start line of the resolved target
-/// object's stanza (`None` when the reference doesn't resolve), and a hover
-/// tooltip.
+/// over the word that names the object, the 0-based line of the stanza of the
+/// target (`None` when no object has the name), and a hover tooltip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BigipLink {
-    /// Inclusive source span of the reference token.
+    /// Inclusive source span of the name.
     pub range: Range,
     /// 0-based line of the target object's stanza, or `None` if unresolved.
     pub target_line: Option<u32>,
@@ -53,147 +38,159 @@ pub struct BigipLink {
     pub tooltip: String,
 }
 
-/// Return a document link for every object reference in `source`.
+/// Return a document link for every object name in `source`.
 ///
-/// Resolution is single-file: a reference's target is the matching stanza in
-/// the same document. The returned ranges carry an **inclusive** end column
-/// (the LSP layer makes it exclusive).
+/// The returned ranges carry an **inclusive** end column (the LSP layer makes
+/// it exclusive).
 #[must_use]
 pub fn document_links(source: &str) -> Vec<BigipLink> {
     if source.trim().is_empty() {
         return Vec::new();
     }
-    let ctx = GraphContext::new();
-    let config = parse_bigip_conf(source, DEFAULT_PARTITION);
-    let reg = default_registry();
-    let line_index = LineIndex::new(source);
-    // Single-file resolution: the open document is the only config; its URI is
-    // immaterial here (the caller pairs `target_line` with the document URI).
-    let configs: [(String, &BigipConfig); 1] = [(String::new(), &config)];
-    let nodes = build_objects_for_source("", source, &ctx);
-
+    let Ok(read) = read_view("", &[("", source)]) else {
+        return Vec::new();
+    };
+    let lines = LineIndex::new(source);
     let mut out = Vec::new();
-    out.extend(irule_links(
-        source,
-        &nodes,
-        &ctx,
-        &configs,
-        &line_index,
-        reg,
-    ));
-    out.extend(property_links(source, &nodes, &configs, &line_index, reg));
+    for object in read.view.objects() {
+        let Some(span) = object.span() else {
+            continue;
+        };
+        let stanza = &source[span.start..span.end];
+        let Some(open) = stanza.find('{') else {
+            continue;
+        };
+        let body_start = span.start + open + 1;
+        let body = &source[body_start..span.end.saturating_sub(1).max(body_start)];
+        if is_rule(object.kind()) {
+            out.extend(code_links(
+                source, &lines, &read.view, object, body_start, body,
+            ));
+        } else {
+            out.extend(field_links(source, &lines, object, body_start, body));
+        }
+    }
     out
 }
 
-/// Engine 1 — object references inside `ltm` / `gtm` rule bodies.
-fn irule_links(
+fn is_rule(kind: &Kind) -> bool {
+    matches!(kind.as_str(), "ltm rule" | "gtm rule")
+}
+
+fn line_of(source: &str, lines: &LineIndex, object: Object<'_>) -> Option<u32> {
+    let span = object.span()?;
+    Some(
+        Range::from_offsets(source, lines, span.start, span.start)
+            .start
+            .line,
+    )
+}
+
+fn link(source: &str, lines: &LineIndex, start: usize, end: usize) -> Range {
+    Range::from_offsets(source, lines, start, end.saturating_sub(1))
+}
+
+/// Each name that a command of the code gives. The analyser gives the place
+/// of each name in the body.
+fn code_links(
     source: &str,
-    nodes: &[ObjectNode],
-    ctx: &GraphContext,
-    configs: &[(String, &BigipConfig)],
-    line_index: &LineIndex,
-    reg: &BigipRegistry,
+    lines: &LineIndex,
+    view: &View,
+    rule: Object<'_>,
+    body_start: usize,
+    body: &str,
 ) -> Vec<BigipLink> {
+    let module = rule.kind().as_str().split(' ').next().unwrap_or("ltm");
+    let folder = rule
+        .name()
+        .and_then(bigip_object::name::folder)
+        .unwrap_or("/Common");
     let mut out = Vec::new();
-    for node in nodes {
-        if !(matches!(node.module.as_str(), "ltm" | "gtm") && node.object_type == "rule") {
+    for found in extract_irules_object_references(body, Some(module), irules_commands()) {
+        let kinds = code_kinds(&found.kinds);
+        let target = candidates_in_code(&found.name, folder)
+            .into_iter()
+            .find_map(|name| {
+                kinds
+                    .iter()
+                    .find_map(|kind| view.get(&ObjectRef::new(kind.clone(), &name)))
+            });
+        let target_line = target.and_then(|target| line_of(source, lines, target));
+        let tooltip = match target.and_then(Object::name) {
+            Some(_) if target_line.is_some() => format!("Go to {}", found.name),
+            _ => format!("{} (no definition found)", found.name),
+        };
+        let start = body_start + found.range.start() as usize;
+        let end = body_start + found.range.end() as usize;
+        out.push(BigipLink {
+            range: link(source, lines, start, end),
+            target_line,
+            tooltip,
+        });
+    }
+    out
+}
+
+/// Each link of an object to another object in the file, at the word that
+/// names it. A short name counts when the full name is not written.
+fn field_links(
+    source: &str,
+    lines: &LineIndex,
+    object: Object<'_>,
+    body_start: usize,
+    body: &str,
+) -> Vec<BigipLink> {
+    let mut used = BTreeSet::new();
+    let mut out = Vec::new();
+    for found in object.links() {
+        if found.via == Via::Code {
             continue;
         }
-        // The rule body is the verbatim slice starting one byte past the
-        // opening brace, so a body-relative offset + `body_base` is absolute.
-        let body_base = node.start_offset + 1;
-        for r in extract_irules_object_references(&node.body, None, ctx.irules_registry()) {
-            let abs_start = body_base + r.range.start() as usize;
-            let abs_end = body_base + r.range.end() as usize;
-            // First kind that resolves wins; `None` → unresolved (link still
-            // emitted with no target).
-            let target_line = r.kinds.iter().find_map(|kind| {
-                resolve_kind_in_configs(kind, &r.name, configs, None, reg).map(|(_, rk)| rk.0)
-            });
-            let tooltip = if target_line.is_some() {
-                format!("Go to {}", r.name)
-            } else {
-                format!("{} (no definition found)", r.name)
-            };
-            out.push(BigipLink {
-                range: Range::from_offsets(
-                    source,
-                    line_index,
-                    abs_start,
-                    abs_end.saturating_sub(1),
-                ),
-                target_line,
-                tooltip,
-            });
-        }
+        let Ok(target) = found.target else {
+            continue;
+        };
+        let (Some(name), Some(target_line)) = (target.name(), line_of(source, lines, target))
+        else {
+            continue;
+        };
+        let short = name.rsplit('/').next().unwrap_or(name);
+        let Some(at) = word(body, name, &used).or_else(|| word(body, short, &used)) else {
+            continue;
+        };
+        let written = if body[at..].starts_with(name) {
+            name
+        } else {
+            short
+        };
+        used.insert(at);
+        let start = body_start + at;
+        out.push(BigipLink {
+            range: link(source, lines, start, start + written.len()),
+            target_line: Some(target_line),
+            tooltip: format!("Go to {name}"),
+        });
     }
     out
 }
 
-/// Engine 2 — references on migrated TMSH properties, via the registry pilot
-/// value-spec dispatch. A link is emitted only when the reference resolves.
-fn property_links(
-    source: &str,
-    nodes: &[ObjectNode],
-    configs: &[(String, &BigipConfig)],
-    line_index: &LineIndex,
-    reg: &BigipRegistry,
-) -> Vec<BigipLink> {
-    let mut out = Vec::new();
-    for node in nodes {
-        let body_base = node.start_offset + 1;
-        for (key, prop) in parse_properties_with_spans(&node.body) {
-            let Some(value_start) = prop.value_start else {
-                continue;
-            };
-            let Some(spec_refs) =
-                pilot_references(&node.module, &node.object_type, &key, &prop.value)
-            else {
-                continue;
-            };
-            let value_base = body_base + value_start;
-            // The pilot dispatch returns refs in source order, so locate each
-            // path token from where the previous one ended — this keeps
-            // repeated paths from all snapping to the first occurrence.
-            let mut cursor = 0usize;
-            for (display_kind, path) in spec_refs {
-                let Some(rel) = prop.value.get(cursor..).and_then(|s| s.find(&path)) else {
-                    continue;
-                };
-                let tok_start = cursor + rel;
-                let tok_end = tok_start + path.len();
-                cursor = tok_end;
-
-                let target_line = reg
-                    .candidate_registry_kinds_for_display(&display_kind)
-                    .into_iter()
-                    .find_map(|kind| {
-                        let reference = normalise_reference_for_kind(kind, &path);
-                        resolve_kind_in_configs(kind, &reference, configs, Some(&node.module), reg)
-                            .map(|(_, rk)| rk.0)
-                    });
-                // Property links are emitted only when the target resolves
-                // (an unresolved property value is more likely a literal /
-                // false positive than a recognised-but-missing object).
-                let Some(target_line) = target_line else {
-                    continue;
-                };
-                let abs_start = value_base + tok_start;
-                let abs_end = value_base + tok_end;
-                out.push(BigipLink {
-                    range: Range::from_offsets(
-                        source,
-                        line_index,
-                        abs_start,
-                        abs_end.saturating_sub(1),
-                    ),
-                    target_line: Some(target_line),
-                    tooltip: format!("Go to {path}"),
-                });
-            }
+/// The first place in `text` where `name` is a whole word and not yet used.
+fn word(text: &str, name: &str, used: &BTreeSet<usize>) -> Option<usize> {
+    let part_of_name =
+        |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':' | '%');
+    let mut from = 0;
+    while let Some(found) = text.get(from..)?.find(name) {
+        let at = from + found;
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].chars().next();
+        if !before.is_some_and(part_of_name)
+            && !after.is_some_and(part_of_name)
+            && !used.contains(&at)
+        {
+            return Some(at);
         }
+        from = at + name.len().max(1);
     }
-    out
+    None
 }
 
 #[cfg(test)]

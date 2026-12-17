@@ -138,19 +138,10 @@ impl ReadObjects {
 /// it to the view through this one function.
 #[must_use]
 pub fn code_names(module: &str, code: &str) -> Vec<CodeName> {
-    let registry = tcl_registry::bigip::default_registry();
     let commands = irules_commands();
     let mut names = vec![];
     for found in tcl_irules::extract_irules_object_references(code, Some(module), commands) {
-        let mut kinds: Vec<Kind> = found
-            .kinds
-            .iter()
-            .filter_map(|kind| registry.get(kind))
-            .flat_map(|spec| spec.header_types.iter())
-            .map(|(module, object_type)| Kind::new(&format!("{module} {object_type}")))
-            .collect();
-        kinds.sort();
-        kinds.dedup();
+        let kinds = code_kinds(&found.kinds);
         let name = CodeName {
             command: found.command.into(),
             name: found.name.into(),
@@ -180,7 +171,21 @@ pub fn analyse_code(inputs: &mut [Input]) {
     }
 }
 
-fn irules_commands() -> &'static tcl_registry::CommandRegistry {
+/// The model kinds of the kinds that the analyser gives for a name.
+pub(crate) fn code_kinds(found: &[&str]) -> Vec<Kind> {
+    let registry = tcl_registry::bigip::default_registry();
+    let mut kinds: Vec<Kind> = found
+        .iter()
+        .filter_map(|kind| registry.get(kind))
+        .flat_map(|spec| spec.header_types.iter())
+        .map(|(module, object_type)| Kind::new(&format!("{module} {object_type}")))
+        .collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds
+}
+
+pub(crate) fn irules_commands() -> &'static tcl_registry::CommandRegistry {
     static COMMANDS: OnceLock<&'static tcl_registry::CommandRegistry> = OnceLock::new();
     COMMANDS.get_or_init(|| {
         let profile = tcl_dialect::DialectProfile::irules();

@@ -10,9 +10,9 @@ use tcl_registry::base_objects::base_object_identities;
 use tcl_registry::profile_defaults::{profile_tmsh_kind, profiles_with_defaults};
 
 use crate::BigipConfig;
-use crate::graph::reference_candidates;
 use crate::model::index::ConfigIndex;
 use crate::model::{BigipGenericObject, BigipVirtualServer, ModelObject};
+use crate::names::reference_candidates;
 
 /// Registry of protocol profile types and their inference and conflict rules.
 pub use tcl_registry::profiles::{ProfileFacts, ProfileRegistry};
