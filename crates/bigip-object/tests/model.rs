@@ -665,3 +665,71 @@ fn the_kinds_come_in_the_order_of_the_links_of_the_schema() {
     assert!(at("ltm pool") < at("ltm pool members"));
     assert!(at("ltm pool") < at("ltm virtual"));
 }
+
+#[test]
+fn an_analysed_rule_links_by_command_and_keeps_a_missing_name() {
+    use bigip_object::CodeName;
+    let mut inputs = inputs();
+    let rule = inputs
+        .iter_mut()
+        .find(|input| input.kind == Kind::new("ltm rule"))
+        .unwrap();
+    let name = |command: &str, name: &str, kinds: &[&str]| CodeName {
+        command: command.into(),
+        name: name.into(),
+        kinds: kinds.iter().map(|kind| Kind::new(kind)).collect(),
+    };
+    rule.code_names = Some(vec![
+        name("pool", "green", &["ltm pool"]),
+        name("pool", "gone", &["ltm pool"]),
+        name("node", "/Common/web2", &[]),
+    ]);
+    let view = View::build("lab", &schema(), Coverage::Everything, inputs).unwrap();
+    let rule = get(&view, "ltm rule", "/A/route");
+    let links = rule.links();
+    let shown: Vec<_> = links
+        .iter()
+        .map(|link| {
+            let target = match &link.target {
+                Ok(target) => target.to_string(),
+                Err(error) => format!("{} {}", error.target.as_deref().unwrap(), error.reason),
+            };
+            (link.field, link.via, target)
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("pool", Via::Code, "ltm pool /A/green".to_owned()),
+            ("pool", Via::Code, "/A/gone not found".to_owned()),
+            ("node", Via::Code, "ltm node /Common/web2".to_owned()),
+        ]
+    );
+    let green = get(&view, "ltm pool", "/A/green");
+    assert_eq!(green.used_by_field("pool").count(), 1);
+}
+
+#[test]
+fn text_links_name_their_field_and_objects_keep_their_span() {
+    use bigip_object::Span;
+    let mut virtual_server = Input::new("ltm virtual", "/A/plain").word("persist", "/A/green");
+    virtual_server.span = Some(Span {
+        file: Some("bigip.conf".into()),
+        start: 10,
+        end: 40,
+    });
+    let mut inputs = inputs();
+    inputs.push(virtual_server);
+    let view = View::build("lab", &schema(), Coverage::Everything, inputs).unwrap();
+    let server = get(&view, "ltm virtual", "/A/plain");
+    let links = server.links();
+    assert_eq!(links[0].field, "persist");
+    assert_eq!(links[0].via, Via::Text);
+    let span = server.span().unwrap();
+    assert_eq!(
+        (span.file.as_deref(), span.start, span.end),
+        (Some("bigip.conf"), 10, 40)
+    );
+    let policy = get(&view, "ltm policy", "/A/paths");
+    assert_eq!(policy.links()[0].field, "other");
+}

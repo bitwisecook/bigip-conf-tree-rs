@@ -372,6 +372,7 @@ impl Draft {
             values,
             links: vec![],
             repeated: false,
+            span: None,
         };
         self.changed.insert(id, node);
         Ok(self.handle(id))
@@ -422,7 +423,7 @@ impl Draft {
         }
         let name = known.name.clone();
         let links = &mut self.edit(id).links;
-        links.retain(|link| link.field != name || link.via == Via::Text);
+        links.retain(|link| link.field != name || link.via != Via::Field);
         links.extend(targets.into_iter().map(|target| Link {
             field: name.clone(),
             target: Target::Object(target),
@@ -443,7 +444,7 @@ impl Draft {
         let node = self.edit(id);
         node.values.remove(&name);
         node.links
-            .retain(|link| link.field != name || link.via == Via::Text);
+            .retain(|link| link.field != name || link.via != Via::Field);
         Ok(())
     }
 

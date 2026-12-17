@@ -12,7 +12,7 @@
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 use crate::{
-    Kind, KindSchema, ObjectRef, Schema, Value,
+    Kind, KindSchema, ObjectRef, Schema, Span, Value,
     name::{partition, with_port},
 };
 
@@ -73,8 +73,12 @@ pub enum Via {
     /// A field that the schema says is a link.
     Field,
     /// The name appears in code, or in a field the schema does not describe. It
-    /// may be a coincidence.
+    /// may be a coincidence. The field of the link is the native name of the
+    /// field, `code` for code, or `other` for text that has no field name.
     Text,
+    /// A command in code names it, as the iRules analyser found it. The field
+    /// of the link is the command, such as `pool` or `class`.
+    Code,
 }
 
 /// One use of one object by another.
@@ -95,7 +99,7 @@ impl Link {
     /// Whether the name is in code. BIG-IP never changes code to follow a rename.
     #[must_use]
     pub fn in_code(&self) -> bool {
-        self.via == Via::Text && *self.field == *Self::CODE
+        self.via == Via::Code || (self.via == Via::Text && *self.field == *Self::CODE)
     }
 }
 
@@ -115,6 +119,8 @@ pub struct Node {
     /// Whether it stands for several objects with the same name, which are of a
     /// kind that the schema does not describe. It can be read but not changed.
     pub repeated: bool,
+    /// Where the source wrote it, if the source is text.
+    pub span: Option<Span>,
 }
 
 /// A view or a draft, seen as positions.

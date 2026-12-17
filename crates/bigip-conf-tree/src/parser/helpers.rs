@@ -13,6 +13,8 @@ pub struct Block {
     pub header: String,
     /// Body text between the outermost `{ }` (braces excluded).
     pub body: String,
+    /// Byte offset of the start of the header.
+    pub header_offset: usize,
     /// Byte offset of the opening `{`.
     pub start_offset: usize,
     /// Byte offset one past the closing `}`.
@@ -129,6 +131,7 @@ pub fn scan_blocks<'a>(source: &'a str, mut comment: impl FnMut(&'a str)) -> (Ve
         };
         let body = source[body_start..body_end].to_owned();
         blocks.push(Block {
+            header_offset: header_start,
             header,
             body,
             start_offset: brace_start,

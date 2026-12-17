@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::{
-    Draft, Form, Input, Kind, KindSchema, ObjectRef, Schema, Value,
+    CodeName, Draft, Form, Input, Kind, KindSchema, ObjectRef, Schema, Value,
     graph::{Graph, Link, Name, Node, NodeId, Target, Via},
     name::{candidates, candidates_in_code, folder, split_port},
 };
@@ -390,6 +390,12 @@ impl<'v> Object<'v> {
         &self.view.0.references[self.id.index()]
     }
 
+    /// Where the source wrote it, if the source is text.
+    #[must_use]
+    pub fn span(self) -> Option<&'v crate::Span> {
+        self.node().span.as_ref()
+    }
+
     /// Its position, for packages that work on the whole graph.
     #[must_use]
     pub fn id(self) -> NodeId {
@@ -645,11 +651,15 @@ fn flatten(
             values: BTreeMap::new(),
             links: vec![],
             repeated,
+            span: input.span.clone(),
         });
         read.push(input);
         flatten(parts, schema, Some(id), nodes, read);
     }
 }
+
+/// The field of text that has no field name.
+const OTHER: &str = "other";
 
 /// Objects that are not part of another, by full name.
 struct Names<'n>(HashMap<&'n str, Vec<(&'n Kind, NodeId)>>);
@@ -659,7 +669,9 @@ type Joined = (Name, BTreeMap<Arc<str>, Value>, Vec<Link>);
 /// What is searched for names.
 struct Text {
     code: Option<Box<str>>,
-    unread: Vec<Box<str>>,
+    code_names: Option<Vec<CodeName>>,
+    /// Each text with the native name of its field.
+    unread: Vec<(Box<str>, Box<str>)>,
 }
 
 impl<'n> Names<'n> {
@@ -687,6 +699,28 @@ impl<'n> Names<'n> {
         Target::Missing {
             name: names[0].as_str().into(),
             kinds: kinds.to_vec(),
+        }
+    }
+
+    /// A name from a command in code. A short name is looked up from each
+    /// folder that the users of the code are in, as in a search of the code.
+    fn resolve_code(&self, code_name: &CodeName, within: &BTreeSet<&str>) -> Target<NodeId> {
+        let mut first = None;
+        for folder in within {
+            for candidate in candidates_in_code(&code_name.name, folder) {
+                let wanted = |kind: &Kind| {
+                    code_name.kinds.is_empty() || code_name.kinds.iter().any(|w| kind.is(w))
+                };
+                let found = self.0.get(candidate.as_str()).into_iter().flatten();
+                if let Some((_, id)) = found.into_iter().find(|(kind, _)| wanted(kind)) {
+                    return Target::Object(*id);
+                }
+                first.get_or_insert(candidate);
+            }
+        }
+        Target::Missing {
+            name: first.map_or_else(|| code_name.name.clone(), Into::into),
+            kinds: code_name.kinds.clone(),
         }
     }
 
@@ -749,12 +783,16 @@ impl<'n> Names<'n> {
             }
         }
         // A source that fills in a field nobody described must not hide a use.
-        let spare = input.words.into_values();
-        input.unread.extend(spare);
-        input.unread.extend(input.lists.into_values().flatten());
+        let other = |text| (Box::from(OTHER), text);
+        let mut unread: Vec<_> = input.unread.into_iter().map(other).collect();
+        unread.extend(input.words);
+        for (field, items) in input.lists {
+            unread.extend(items.into_iter().map(|item| (field.clone(), item)));
+        }
         let text = Text {
             code: input.code,
-            unread: input.unread,
+            code_names: input.code_names,
+            unread,
         };
         ((name, values, links), text)
     }
@@ -801,9 +839,27 @@ impl Mentions {
     ) {
         let mut seen: BTreeSet<_> = links.iter().map(|link| link.target.clone()).collect();
         seen.insert(Target::Object(id));
+        if let Some(code_names) = &text.code_names {
+            for code_name in code_names {
+                let link = Link {
+                    field: (*code_name.command).into(),
+                    target: names.resolve_code(code_name, within),
+                    via: Via::Code,
+                };
+                if !links.contains(&link) {
+                    seen.insert(link.target.clone());
+                    links.push(link);
+                }
+            }
+        }
         let none = BTreeSet::new();
-        let code = text.code.iter().map(|code| (Link::CODE, code, within));
-        let unread = text.unread.iter().map(|text| ("other", text, &none));
+        // The names that an analyser found replace the search of the code.
+        let code = text.code.iter().filter(|_| text.code_names.is_none());
+        let code = code.map(|code| (Link::CODE, &**code, within));
+        let unread = text
+            .unread
+            .iter()
+            .map(|(field, text)| (&**field, &**text, &none));
         for (field, text, within) in code.chain(unread) {
             for target in self.find(names, text, within) {
                 let target = Target::Object(target);

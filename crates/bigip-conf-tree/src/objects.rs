@@ -5,9 +5,9 @@
 //!
 //! [`View`]: bigip_object::View
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use bigip_object::{Field, Form, Input, Kind, KindSchema, Schema, unescape};
+use bigip_object::{CodeName, Field, Form, Input, Kind, KindSchema, Schema, Span, unescape};
 
 use crate::parser::{
     header::{ObjectTypeIndex, parse_generic_header},
@@ -50,6 +50,11 @@ pub fn read_objects(source: &str, folder: &str, schema: &Schema) -> ReadObjects 
             name
         };
         let mut input = Input::new(kind, &name);
+        input.span = Some(Span {
+            file: None,
+            start: block.header_offset,
+            end: block.end_offset,
+        });
         match known {
             Some(known) if known.code.is_some() => {
                 let (properties, text) = code(&block.body);
@@ -58,6 +63,7 @@ pub fn read_objects(source: &str, folder: &str, schema: &Schema) -> ReadObjects 
                         input.words.insert(word.into(), plain(value).into());
                     }
                 }
+                input.code_names = Some(code_names(&module, text));
                 input.code = Some(text.into());
             }
             Some(known) => complete &= read_body(&mut input, known, &block.body, schema, folder),
@@ -66,6 +72,77 @@ pub fn read_objects(source: &str, folder: &str, schema: &Schema) -> ReadObjects 
         inputs.push(input);
     }
     ReadObjects { inputs, complete }
+}
+
+impl ReadObjects {
+    /// Name the file that the text came from, in the span of each object.
+    #[must_use]
+    pub fn in_file(mut self, file: &str) -> Self {
+        let file: Arc<str> = file.into();
+        let mut stack: Vec<&mut Input> = self.inputs.iter_mut().collect();
+        while let Some(input) = stack.pop() {
+            if let Some(span) = &mut input.span {
+                span.file = Some(file.clone());
+            }
+            stack.extend(input.parts.iter_mut());
+        }
+        self
+    }
+}
+
+/// The names that the commands of iRules code give, from the iRules analyser.
+/// `module` is `ltm` or `gtm`. Each source that reads code, text or REST, gives
+/// it to the view through this one function.
+#[must_use]
+pub fn code_names(module: &str, code: &str) -> Vec<CodeName> {
+    let registry = tcl_registry::bigip::default_registry();
+    let commands = irules_commands();
+    let mut names = vec![];
+    for found in tcl_irules::extract_irules_object_references(code, Some(module), commands) {
+        let mut kinds: Vec<Kind> = found
+            .kinds
+            .iter()
+            .filter_map(|kind| registry.get(kind))
+            .flat_map(|spec| spec.header_types.iter())
+            .map(|(module, object_type)| Kind::new(&format!("{module} {object_type}")))
+            .collect();
+        kinds.sort();
+        kinds.dedup();
+        let name = CodeName {
+            command: found.command.into(),
+            name: found.name.into(),
+            kinds,
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// Give each input with code the names of its commands.
+pub fn analyse_code(inputs: &mut [Input]) {
+    for input in inputs {
+        if let Some(code) = &input.code {
+            let module = input
+                .kind
+                .as_str()
+                .split(' ')
+                .next()
+                .unwrap_or("ltm")
+                .to_owned();
+            input.code_names = Some(code_names(&module, code));
+        }
+        analyse_code(&mut input.parts);
+    }
+}
+
+fn irules_commands() -> &'static tcl_registry::CommandRegistry {
+    static COMMANDS: OnceLock<&'static tcl_registry::CommandRegistry> = OnceLock::new();
+    COMMANDS.get_or_init(|| {
+        let profile = tcl_dialect::DialectProfile::irules();
+        tcl_registry::model::ingress::static_context_for_profile(profile).commands()
+    })
 }
 
 /// The name of an object named after a link and a port, with the port as a
@@ -371,6 +448,58 @@ mod tests {
         let text = "ltm rule P/s {\n    set x 1\n}\n";
         let read = read_objects(text, "/", &schema());
         assert_eq!(read.inputs[0].code.as_deref(), Some("    set x 1"));
+    }
+
+    #[test]
+    fn the_analyser_gives_the_names_of_the_commands_of_a_rule() {
+        use bigip_object::{Coverage, Via, View};
+        let text = "ltm data-group internal /A/hosts {\n    type string\n}\nltm pool /A/green { }\nltm rule /A/route {\nwhen HTTP_REQUEST {\n    if { [class match [HTTP::host] equals hosts] } {\n        pool green\n    } else {\n        pool gone\n    }\n}\n}\n";
+        let read = read_objects(text, "/", &schema()).in_file("bigip.conf");
+        let rule = read
+            .inputs
+            .iter()
+            .find(|i| i.kind == Kind::new("ltm rule"))
+            .unwrap();
+        let commands: Vec<_> = rule
+            .code_names
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|name| (&*name.command, &*name.name))
+            .collect();
+        assert_eq!(
+            commands,
+            [("class", "hosts"), ("pool", "green"), ("pool", "gone")]
+        );
+        let span = rule.span.as_ref().unwrap();
+        assert_eq!(span.file.as_deref(), Some("bigip.conf"));
+        assert!(text[span.start..span.end].starts_with("ltm rule /A/route {"));
+        assert!(text[span.start..span.end].ends_with('}'));
+        let view = View::build("lab", &schema(), Coverage::Everything, read.inputs).unwrap();
+        let rule = view.of_kind(&Kind::new("ltm rule")).next().unwrap();
+        let links: Vec<_> = rule
+            .links()
+            .into_iter()
+            .map(|link| {
+                (
+                    link.field,
+                    link.via,
+                    link.target.map(|t| t.to_string()).ok(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            links,
+            [
+                (
+                    "class",
+                    Via::Code,
+                    Some("ltm data-group internal /A/hosts".to_owned())
+                ),
+                ("pool", Via::Code, Some("ltm pool /A/green".to_owned())),
+                ("pool", Via::Code, None),
+            ]
+        );
     }
 
     #[test]

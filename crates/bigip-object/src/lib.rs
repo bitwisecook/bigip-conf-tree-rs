@@ -46,7 +46,7 @@ mod view;
 
 pub use draft::{Draft, EditError, Entry, Refusal, User};
 pub use graph::Via;
-pub use input::Input;
+pub use input::{CodeName, Input, Span};
 pub use kind::{Kind, ObjectRef};
 pub use observation::{Observation, Presence, Provenance};
 pub use schema::{Field, Form, KindSchema, Schema};
