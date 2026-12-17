@@ -11,13 +11,13 @@ use std::{
 
 use super::{Inner, LinkError, Object, View, not_configured};
 use crate::{
-    FieldState, Kind, ObjectRef, UnreadReason, Value,
+    FieldState, Kind, ObjectRef, Observation, UnreadReason, Value,
     graph::{NodeId, Target, Via},
     name::{folder, partition},
 };
 
 /// The indexes that a view makes one time.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Indexes {
     kinds: BTreeMap<Kind, Vec<NodeId>>,
     folders: BTreeMap<Box<str>, Vec<NodeId>>,
@@ -334,13 +334,31 @@ impl<'v> Object<'v> {
         self.node().links.iter().any(|link| &*link.field == field)
     }
 
+    /// The facts that the load gave for the object, with the source and the
+    /// origin of each field. A part has the facts of its owner's observation.
+    #[must_use]
+    pub fn observation(self) -> Option<&'v Observation> {
+        match self.parent() {
+            None => self.view.observation(self.reference()),
+            Some(owner) => owner.observation()?.parts.get(self.name()?),
+        }
+    }
+
     /// The state of a field. A path such as `rules.0` gives one item of a list.
+    ///
+    /// The state is the one that the load observed, when it has one, so a
+    /// default keeps its origin.
     #[must_use]
     pub fn field(self, path: &str) -> FieldState {
         let (name, position) = match path.split_once('.') {
             Some((name, rest)) => (name, Some(rest)),
             None => (path, None),
         };
+        if position.is_none()
+            && let Some(state) = self.observation().and_then(|o| o.fields.get(name))
+        {
+            return state.clone();
+        }
         let value = self.value(name).cloned().or_else(|| {
             let names: Vec<Value> = self
                 .links_at(name)

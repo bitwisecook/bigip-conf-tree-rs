@@ -759,3 +759,55 @@ fn an_owner_comes_after_what_its_parts_link_to() {
     let rank = |kind: &str, name: &str| ranks[&get(&view, kind, name).id()];
     assert!(rank("b thing", "/A/t") < rank("a group", "/A/g"));
 }
+
+#[test]
+fn a_view_keeps_the_facts_of_its_load() {
+    use bigip_object::{FieldState, Observation, Origin, Presence, Provenance};
+    let schema = schema();
+    let pool = ObjectRef::new("ltm pool", "/A/web");
+    let member_name = "/Common/web1:80";
+    let provenance = Provenance {
+        source: "rest".into(),
+        revision: Some(4),
+        complete: true,
+    };
+    let mut member = Observation::present(
+        "lab",
+        pool.clone().part(MEMBER, member_name),
+        provenance.clone(),
+    );
+    member
+        .fields
+        .insert("ratio".into(), FieldState::default_value(1, "ltm-1"));
+    let mut observed = Observation::present("lab", pool.clone(), provenance.clone());
+    observed.parts.insert(member_name.into(), member);
+    let mut gone = Observation::present("lab", ObjectRef::new("ltm pool", "/A/gone"), provenance);
+    gone.presence = Presence::Absent;
+    let view = View::build("lab", &schema, Coverage::Everything, inputs())
+        .unwrap()
+        .observed([observed.clone(), gone.clone()]);
+    // A part gives the facts of its owner's observation, with the origin.
+    let member = view.get(&pool.clone().part(MEMBER, member_name)).unwrap();
+    assert!(matches!(
+        member.field("ratio"),
+        FieldState::Known {
+            origin: Origin::Default { .. },
+            ..
+        }
+    ));
+    assert_eq!(view.get(&pool).unwrap().observation(), Some(&observed));
+    // An absent object has an observation and no object.
+    let key = ObjectRef::new("ltm pool", "/A/gone");
+    assert_eq!(
+        view.observation(&key).map(|o| &o.presence),
+        Some(&Presence::Absent)
+    );
+    assert!(view.get(&key).is_none());
+    let same = View::build("other", &schema, Coverage::Everything, inputs())
+        .unwrap()
+        .observed([observed, gone]);
+    assert!(view.same_facts(&same));
+    assert!(
+        !view.same_facts(&View::build("lab", &schema, Coverage::Everything, inputs()).unwrap())
+    );
+}

@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::{
-    CodeName, Draft, Form, Input, Kind, KindSchema, ObjectRef, Schema, Value,
+    CodeName, Draft, Form, Input, Kind, KindSchema, ObjectRef, Observation, Schema, Value,
     graph::{Graph, Link, Name, Node, NodeId, Target, Via},
     name::{candidates, candidates_in_code, folder, split_port},
 };
@@ -101,6 +101,7 @@ impl Error for LinkError {}
 #[derive(Clone)]
 pub struct View(Arc<Inner>);
 
+#[derive(Clone)]
 struct Inner {
     authority: Box<str>,
     schema: Schema,
@@ -111,6 +112,9 @@ struct Inner {
     parts: Vec<Vec<NodeId>>,
     users: Vec<Vec<NodeId>>,
     indexes: query::Indexes,
+    /// The facts of the load, with their sources, by key. A present object
+    /// is also a node.
+    observations: BTreeMap<ObjectRef, Observation>,
 }
 
 impl View {
@@ -204,6 +208,7 @@ impl View {
             parts: vec![vec![]; nodes.len()],
             users: vec![vec![]; nodes.len()],
             indexes: query::Indexes::default(),
+            observations: BTreeMap::new(),
             nodes,
         };
         for id in inner.ids() {
@@ -239,6 +244,40 @@ impl View {
     #[must_use]
     pub fn schema(&self) -> &Schema {
         &self.0.schema
+    }
+
+    /// The view with the facts of its load: the state and the source of each
+    /// field, and each object that the load proved absent or could not read.
+    #[must_use]
+    pub fn observed(self, observations: impl IntoIterator<Item = Observation>) -> Self {
+        let mut inner = Arc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone());
+        inner.observations = observations
+            .into_iter()
+            .map(|observation| (observation.key.clone(), observation))
+            .collect();
+        Self(Arc::new(inner))
+    }
+
+    /// The observation of a key, from the load that made the view.
+    #[must_use]
+    pub fn observation(&self, key: &ObjectRef) -> Option<&Observation> {
+        self.0.observations.get(key)
+    }
+
+    /// Every observation of the load.
+    #[must_use]
+    pub fn observations(&self) -> &BTreeMap<ObjectRef, Observation> {
+        &self.0.observations
+    }
+
+    /// True when both loads give the same facts, whatever their sources.
+    #[must_use]
+    pub fn same_facts(&self, other: &Self) -> bool {
+        let (mine, theirs) = (self.observations(), other.observations());
+        mine.len() == theirs.len()
+            && mine
+                .iter()
+                .all(|(key, o)| theirs.get(key).is_some_and(|p| p.same_facts(o)))
     }
 
     /// The digest of the catalogue whose rules made the view, if one did.
