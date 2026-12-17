@@ -95,7 +95,10 @@ mod tests {
         };
         assert_eq!(object.listener_endpoint().unwrap().port, None);
         assert_eq!(object.default_pool_path().unwrap(), None);
-        assert!(object.rule_paths().unwrap().is_empty());
+        assert_eq!(
+            object.rule_paths().unwrap(),
+            [] as [crate::value::folder::ObjectPath; 0]
+        );
         object.pool = "../other".into();
         assert!(object.default_pool_path().is_err());
     }
