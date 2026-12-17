@@ -23,5 +23,8 @@ serde = { workspace = true }
 serde_json = "1"
 thiserror = "2"
 
+[build-dependencies]
+bigip-catalogue = { path = "../bigip-catalogue" }
+
 [lints]
 workspace = true

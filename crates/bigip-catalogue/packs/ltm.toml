@@ -1,0 +1,223 @@
+# Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
+# SPDX-License-Identifier: MIT
+#
+# The reviewed layer of the model, tmsh and REST parts for the five current LTM
+# kinds: virtual servers, pools, pool members, nodes and iRules. The facts come
+# from public documentation and from lab reads of 21.1.0.4.
+
+[source]
+name = "ltm"
+origin = "Reviewed by hand from public documentation and lab reads of 21.1.0.4"
+scope = "public"
+layer = "reviewed"
+
+[[kind]]
+id = "ltm/virtual"
+display = "Virtual server"
+tmsh = "ltm virtual"
+rest = "/mgmt/tm/ltm/virtual"
+tm = "tm:ltm:virtual:virtualstate"
+# Two virtual servers that are equal in all of these fields conflict. Two that
+# share only some of their VLANs also conflict, but this check does not find it.
+unique = ["destination", "ip-protocol", "source", "vlans", "vlans-enabled", "traffic-matching-criteria"]
+
+[[kind.field]]
+name = "description"
+form = "text"
+display = "Description"
+
+[[kind.field]]
+name = "destination"
+form = "endpoint"
+display = "Destination"
+
+[[kind.field]]
+name = "ip-protocol"
+form = "text"
+default = "any"
+rest = "ipProtocol"
+display = "Protocol"
+
+[[kind.field]]
+name = "source"
+form = "network"
+default = "0.0.0.0/0"
+display = "Source address"
+
+[[kind.field]]
+name = "enabled"
+form = "flag"
+default = "true"
+tmsh-opposite = "disabled"
+rest-opposite = "disabled"
+display = "State"
+
+[[kind.field]]
+name = "default-pool"
+form = "link"
+to = ["ltm/pool"]
+tmsh = "pool"
+rest = "pool"
+display = "Default pool"
+
+[[kind.field]]
+name = "rules"
+form = "links"
+to = ["ltm/rule"]
+display = "iRules"
+
+[[kind.field]]
+name = "vlans"
+form = "links"
+to = ["net/vlan", "net/vlan-group", "net/tunnels/tunnel"]
+display = "VLANs and tunnels"
+
+[[kind.field]]
+name = "vlans-enabled"
+form = "flag"
+default = "false"
+rest = "vlansEnabled"
+tmsh-opposite = "vlans-disabled"
+rest-opposite = "vlansDisabled"
+display = "VLAN list is an allow list"
+
+[[kind.field]]
+name = "traffic-matching-criteria"
+form = "link"
+to = ["ltm/traffic-matching-criteria"]
+rest = "trafficMatchingCriteria"
+display = "Traffic matching criteria"
+
+[[kind]]
+id = "ltm/pool"
+display = "Pool"
+tmsh = "ltm pool"
+rest = "/mgmt/tm/ltm/pool"
+tm = "tm:ltm:pool:poolstate"
+
+[[kind.field]]
+name = "description"
+form = "text"
+display = "Description"
+
+[[kind.field]]
+name = "load-balancing-mode"
+form = "text"
+default = "round-robin"
+rest = "loadBalancingMode"
+display = "Load balancing method"
+
+[[kind.field]]
+name = "monitor"
+form = "monitors"
+to = ["ltm/monitor/*"]
+display = "Health monitors"
+
+[[kind.field]]
+name = "members"
+form = "parts"
+to = ["ltm/pool/members"]
+display = "Members"
+
+[[kind]]
+id = "ltm/pool/members"
+display = "Pool member"
+part-of = "ltm/pool"
+named-after = "node"
+tmsh = "ltm pool members"
+rest = "/mgmt/tm/ltm/pool/{resource-id}/members"
+tm = "tm:ltm:pool:members:membersstate"
+
+[[kind.field]]
+name = "node"
+form = "link"
+to = ["ltm/node"]
+display = "Node"
+
+[[kind.field]]
+name = "address"
+form = "address"
+replace-only = true
+display = "Address"
+
+[[kind.field]]
+name = "description"
+form = "text"
+display = "Description"
+
+[[kind.field]]
+name = "priority-group"
+form = "integer"
+default = "0"
+rest = "priorityGroup"
+display = "Priority group"
+
+[[kind.field]]
+name = "ratio"
+form = "integer"
+default = "1"
+display = "Ratio"
+
+[[kind.field]]
+name = "monitor"
+form = "monitors"
+to = ["ltm/monitor/*"]
+default = "default"
+display = "Health monitors"
+
+[[kind]]
+id = "ltm/node"
+display = "Node"
+tmsh = "ltm node"
+rest = "/mgmt/tm/ltm/node"
+tm = "tm:ltm:node:nodestate"
+unique = ["address"]
+
+[[kind.field]]
+name = "address"
+form = "address"
+replace-only = true
+display = "Address"
+
+[[kind.field]]
+name = "description"
+form = "text"
+display = "Description"
+
+[[kind.field]]
+name = "monitor"
+form = "monitors"
+to = ["ltm/monitor/*"]
+default = "default"
+display = "Health monitors"
+
+[[kind.field]]
+name = "ratio"
+form = "integer"
+default = "1"
+display = "Ratio"
+
+[[kind]]
+id = "ltm/rule"
+display = "iRule"
+tmsh = "ltm rule"
+rest = "/mgmt/tm/ltm/rule"
+tm = "tm:ltm:rule:rulestate"
+# BIG-IP keeps the ones it supplies in files outside a saved configuration.
+supplied = true
+
+[[kind.field]]
+name = "definition"
+form = "code"
+rest = "apiAnonymous"
+display = "Definition"
+
+# Families of which BIG-IP supplies some objects itself.
+[[kind]]
+id = "ltm/monitor/*"
+display = "Health monitor"
+supplied = true
+
+[[kind]]
+id = "net/tunnels/tunnel"
+supplied = true

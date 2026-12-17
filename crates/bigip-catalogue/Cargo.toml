@@ -1,0 +1,23 @@
+# Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
+# SPDX-License-Identifier: MIT
+
+[package]
+name = "bigip-catalogue"
+publish.workspace = true
+description = "The compiler of the BIG-IP catalogue, its importers, and the model and tmsh packs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+bigip-object = { path = "../bigip-object" }
+flate2 = "1"
+serde = { workspace = true }
+serde_json = "1"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+
+[lints]
+workspace = true

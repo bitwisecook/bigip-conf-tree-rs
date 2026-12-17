@@ -1,0 +1,190 @@
+// Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
+// SPDX-License-Identifier: MIT
+
+use bigip_object::Kind;
+
+use super::*;
+
+fn input(name: &str, form: Form, bytes: &str) -> Input {
+    Input {
+        name: name.into(),
+        form,
+        origin: "a test".into(),
+        scope: "public".into(),
+        bytes: bytes.as_bytes().to_vec(),
+    }
+}
+
+#[test]
+fn the_package_inputs_give_the_five_kinds_and_every_tmsh_topic() {
+    let catalogue = compile(&own_inputs()).unwrap();
+    let pool = catalogue.kind("ltm/pool").unwrap();
+    assert!(pool.reviewed);
+    assert_eq!(pool.tmsh.as_deref(), Some("ltm pool"));
+    let names: Vec<_> = pool.fields.iter().map(|f| &*f.name).collect();
+    assert_eq!(
+        names,
+        ["description", "load-balancing-mode", "monitor", "members"]
+    );
+    let mode = &pool.fields[1];
+    assert_eq!(mode.rest.as_deref(), Some("loadBalancingMode"));
+    assert_eq!(mode.default.as_deref(), Some("round-robin"));
+    let member = catalogue.kind("ltm/pool/members").unwrap();
+    assert_eq!(member.named_after.as_deref(), Some("node"));
+    let address = member
+        .fields
+        .iter()
+        .find(|f| &*f.name == "address")
+        .unwrap();
+    assert!(address.replace_only);
+    // A kind that only the tmsh topics name is there, for reading.
+    let vlan = catalogue.kind("net/vlan").unwrap();
+    assert!(!vlan.reviewed);
+    assert_eq!(vlan.tmsh.as_deref(), Some("net vlan"));
+    let schema = catalogue.schema();
+    let rule = schema.get(&Kind::new("ltm rule")).unwrap();
+    assert_eq!(rule.code.as_deref(), Some("apiAnonymous"));
+    assert!(schema.supplied.contains(&Kind::new("ltm monitor *")));
+    // Every input has a record of its origin and scope.
+    let sources = catalogue.sources();
+    assert_eq!(sources.len(), 2);
+    assert!(
+        sources
+            .iter()
+            .all(|s| &*s.scope == "public" && s.sha256.len() == 64)
+    );
+}
+
+#[test]
+fn the_same_inputs_give_the_same_bytes() {
+    let one = compile(&own_inputs()).unwrap().to_text();
+    let two = compile(&own_inputs()).unwrap().to_text();
+    assert_eq!(one, two);
+    assert_eq!(Catalogue::parse(&one).unwrap().to_text(), one);
+}
+
+#[test]
+fn an_input_without_an_origin_or_for_another_scope_fails() {
+    let mut no_origin = input("a.toml", Form::Pack, "");
+    no_origin.origin.clear();
+    assert_eq!(
+        compile(&[no_origin]),
+        Err(CompileError::NoOrigin("a.toml".into()))
+    );
+    let mut private = input("b.toml", Form::Pack, "");
+    private.scope = "private".into();
+    assert!(matches!(
+        compile(&[private]),
+        Err(CompileError::Scope { .. })
+    ));
+}
+
+#[test]
+fn two_captured_values_that_do_not_agree_need_a_reviewed_value() {
+    let one = input("one.tsv", Form::TmshTopics, "a.html\tltm pool\n");
+    let two = input("two.tsv", Form::TmshTopics, "b.html\tltm pool\n");
+    let error = compile(&[one.clone(), two.clone()]).unwrap_err();
+    assert!(matches!(error, CompileError::Conflict { ref fact, .. } if fact.contains("topic")));
+    let review = input(
+        "review.toml",
+        Form::Pack,
+        "[[record]]\npart = \"tmsh\"\nrecord = \"kind\"\nid = \"ltm/pool\"\nfacts = { topic = \"a.html\" }\n",
+    );
+    let catalogue = compile(&[one, two, review]).unwrap();
+    let record = catalogue.records_of(Part::Tmsh, "kind").next().unwrap();
+    assert_eq!(record.get("topic"), Some("a.html"));
+}
+
+#[test]
+fn two_reviewed_values_that_do_not_agree_fail() {
+    let pack = |default: &str| {
+        format!(
+            "[[kind]]\nid = \"x/y\"\n[[kind.field]]\nname = \"a\"\nform = \"integer\"\ndefault = \"{default}\"\n"
+        )
+    };
+    let one = input("one.toml", Form::Pack, &pack("1"));
+    let two = input("two.toml", Form::Pack, &pack("2"));
+    assert!(matches!(
+        compile(&[one, two]),
+        Err(CompileError::Conflict { .. })
+    ));
+}
+
+#[test]
+fn a_captured_field_joins_the_reviewed_field_with_its_rest_name() {
+    let properties = {
+        use std::io::Write;
+        let json = r#"{"https://clouddocs.f5.com/api/icontrol-rest/APIRef_tm_ltm_virtual.html":
+            [["pool","string","","optional","read/write"],
+             ["connectionLimit","integer","0","optional","read/write"],
+             ["generation","integer","","optional","read-only"]]}"#;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(json.as_bytes()).unwrap();
+        encoder.finish().unwrap()
+    };
+    let mut inputs = own_inputs();
+    inputs.push(Input {
+        name: "properties.json.gz".into(),
+        form: Form::RestProperties,
+        origin: "a test".into(),
+        scope: "public".into(),
+        bytes: properties,
+    });
+    let catalogue = compile(&inputs).unwrap();
+    let server = catalogue.kind("ltm/virtual").unwrap();
+    let names: Vec<_> = server.fields.iter().map(|f| &*f.name).collect();
+    // `pool` is the REST name of the reviewed `default-pool`, so it is one field.
+    assert!(names.contains(&"default-pool") && !names.contains(&"pool"));
+    let limit = server
+        .fields
+        .iter()
+        .find(|f| &*f.name == "connection-limit")
+        .unwrap();
+    assert!(!limit.reviewed);
+    assert_eq!(limit.default.as_deref(), Some("0"));
+    let generation = server
+        .fields
+        .iter()
+        .find(|f| &*f.name == "generation")
+        .unwrap();
+    assert!(generation.device);
+    // The schema of a reviewed kind has only its reviewed fields.
+    let schema = catalogue.schema();
+    assert!(
+        schema
+            .get(&Kind::new("ltm virtual"))
+            .unwrap()
+            .get("connection-limit")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_rest_route_with_items_is_a_kind_and_a_subcollection_is_a_part() {
+    let routes = r#"{"routes": [
+        {"path": "/mgmt/tm/ltm/pool", "captures": {"lab": {"exercised": ["GET"], "allow": ["POST"]}}},
+        {"path": "/mgmt/tm/ltm/pool/{resource-id}"},
+        {"path": "/mgmt/tm/ltm/pool/{resource-id}/members"},
+        {"path": "/mgmt/tm/ltm/pool/{resource-id}/members/{member-id}"},
+        {"path": "/mgmt/tm/ltm/pool/stats"}
+    ]}"#;
+    let catalogue = compile(&[input("routes.json", Form::RestRoutes, routes)]).unwrap();
+    assert_eq!(
+        catalogue.kind("ltm/pool").unwrap().rest.as_deref(),
+        Some("/mgmt/tm/ltm/pool")
+    );
+    let members = catalogue.kind("ltm/pool/members").unwrap();
+    assert_eq!(members.part_of.as_deref(), Some("ltm/pool"));
+    let route = catalogue
+        .records_of(Part::Rest, "route")
+        .find(|r| &*r.id == "/mgmt/tm/ltm/pool")
+        .unwrap();
+    assert_eq!(route.get("methods"), Some("GET,POST"));
+}
+
+#[test]
+fn kebab_names() {
+    assert_eq!(kebab("connectionLimit"), "connection-limit");
+    assert_eq!(kebab("ipProtocol"), "ip-protocol");
+    assert_eq!(kebab("description"), "description");
+}
