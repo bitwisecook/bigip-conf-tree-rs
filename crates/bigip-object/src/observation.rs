@@ -97,12 +97,21 @@ mod tests {
     #[test]
     fn provenance_and_origin_do_not_count() {
         let key = ObjectRef::new("ltm/pool", "/P/checkout");
-        let rest = Provenance { source: "rest".into(), revision: Some(4), complete: true };
-        let archive = Provenance { source: "archive".into(), revision: None, complete: true };
+        let rest = Provenance {
+            source: "rest".into(),
+            revision: Some(4),
+            complete: true,
+        };
+        let archive = Provenance {
+            source: "archive".into(),
+            revision: None,
+            complete: true,
+        };
         let mut a = Observation::present("east-a", key.clone(), rest);
         let mut b = Observation::present("east-a", key, archive);
         a.fields.insert("ratio".into(), FieldState::explicit(1));
-        b.fields.insert("ratio".into(), FieldState::default_value(1, "ltm-1"));
+        b.fields
+            .insert("ratio".into(), FieldState::default_value(1, "ltm-1"));
         assert!(a.same_facts(&b));
         b.fields.insert("ratio".into(), FieldState::explicit(2));
         assert!(!a.same_facts(&b));
