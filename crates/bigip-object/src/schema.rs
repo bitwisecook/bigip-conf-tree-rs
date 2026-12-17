@@ -79,6 +79,7 @@ impl Form {
                 | (Self::Flag, Value::Flag(_))
                 | (Self::Address, Value::Address(_))
                 | (Self::Endpoint, Value::Endpoint(_))
+                | (Self::Links(_), Value::List(_))
         )
     }
 }

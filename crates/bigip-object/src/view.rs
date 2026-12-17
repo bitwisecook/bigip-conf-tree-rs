@@ -717,7 +717,9 @@ impl<'n> Names<'n> {
             });
         }
         for field in &known.fields {
+            // A source leaves out a default. The schema gives it back.
             let word = input.words.remove(&*field.name);
+            let word = word.or_else(|| field.omitted.clone());
             let mut names: Vec<Box<str>> = input.lists.remove(&*field.name).unwrap_or_default();
             match (&field.form, word) {
                 (Form::Monitors(_), Some(text)) => {
@@ -849,7 +851,7 @@ fn is_break(c: char) -> bool {
 }
 
 /// Split `a and b` or `min 1 of { a b }` into its rule and its monitors.
-fn monitors(text: &str) -> (Option<Value>, Vec<Box<str>>) {
+pub(crate) fn monitors(text: &str) -> (Option<Value>, Vec<Box<str>>) {
     let mut words: Vec<_> = text
         .split(|c: char| c.is_whitespace() || matches!(c, '{' | '}'))
         .filter(|word| !word.is_empty())

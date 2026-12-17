@@ -348,14 +348,28 @@ impl Draft {
         name: Name,
         parent: Option<NodeId>,
     ) -> Result<Handle, EditError> {
-        self.known(&kind)?;
+        // A new object has the defaults, as one that a source read.
+        let values = self
+            .known(&kind)?
+            .fields
+            .iter()
+            .filter_map(|field| {
+                let omitted = field.omitted.as_deref()?;
+                let value = match &field.form {
+                    Form::Monitors(_) => crate::view::monitors(omitted).0?,
+                    form if form.targets().is_empty() => form.read(omitted),
+                    _ => return None,
+                };
+                Some((field.name.clone(), value))
+            })
+            .collect();
         let id = NodeId::at(self.next);
         self.next += 1;
         let node = Node {
             kind,
             name,
             parent,
-            values: BTreeMap::new(),
+            values,
             links: vec![],
             repeated: false,
         };

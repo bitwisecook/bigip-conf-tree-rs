@@ -261,6 +261,8 @@ pub enum Value {
     Address(Address),
     /// An address with a port.
     Endpoint(Endpoint),
+    /// Values in order, such as the names of a list of links.
+    List(Vec<Value>),
 }
 
 impl fmt::Display for Value {
@@ -271,6 +273,13 @@ impl fmt::Display for Value {
             Self::Flag(flag) => write!(f, "{flag}"),
             Self::Address(address) => write!(f, "{address}"),
             Self::Endpoint(endpoint) => write!(f, "{endpoint}"),
+            Self::List(items) => {
+                f.write_str("{")?;
+                for item in items {
+                    write!(f, " {item}")?;
+                }
+                f.write_str(" }")
+            }
         }
     }
 }

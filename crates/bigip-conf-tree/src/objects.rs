@@ -51,7 +51,7 @@ pub fn read_objects(source: &str, folder: &str, schema: &Schema) -> ReadObjects 
         };
         let mut input = Input::new(kind, &name);
         match known {
-            Some(known) if known.code.is_some() => input.code = Some(block.body.into()),
+            Some(known) if known.code.is_some() => input.code = Some(code(&block.body).into()),
             Some(known) => complete &= read_body(&mut input, known, &block.body, schema, folder),
             None => input.unread.push(block.body.into()),
         }
@@ -130,24 +130,56 @@ fn read_body(
                 }
             }
             Form::Links(_) if value.starts_with('{') => {
-                let names = parse_list_block(value).into_iter().map(Into::into);
+                let names = parse_list_block(value).into_iter();
+                let names = names.map(|name| full(&plain(&name), folder).into());
                 input.lists.insert(name.into(), names.collect());
             }
             Form::Flag if value.is_empty() => {
                 input.words.insert(name.into(), means.to_string().into());
+            }
+            Form::Link(_) => {
+                input
+                    .words
+                    .insert(name.into(), full(&plain(value), folder).into());
+            }
+            Form::Monitors(_) => {
+                let words = plain(value);
+                let words = words.split_whitespace().map(|word| match word {
+                    "and" | "min" | "of" | "{" | "}" | "none" | "default" => word.to_owned(),
+                    word if word.bytes().all(|byte| byte.is_ascii_digit()) => word.to_owned(),
+                    word => full(word, folder),
+                });
+                input
+                    .words
+                    .insert(name.into(), words.collect::<Vec<_>>().join(" ").into());
+            }
+            Form::Endpoint => {
+                let value = full(&plain(value), folder);
+                input.words.insert(name.into(), port_number(&value).into());
             }
             _ => {
                 input.words.insert(name.into(), plain(value).into());
             }
         }
     }
-    for field in &known.fields {
-        if let Some(omitted) = &field.omitted {
-            let name = field.name.as_ref().into();
-            input.words.entry(name).or_insert_with(|| omitted.clone());
-        }
-    }
     complete
+}
+
+/// Code without the line breaks that the braces of the text form add, as
+/// REST gives it.
+fn code(body: &str) -> &str {
+    let body = body.strip_prefix('\n').unwrap_or(body);
+    body.strip_suffix('\n').unwrap_or(body)
+}
+
+/// The full path of a link that tmsh wrote relative to `folder`. `none`
+/// stays, because it is no link.
+fn full(name: &str, folder: &str) -> String {
+    if name.starts_with('/') || name == "none" || name.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{}/{name}", folder.trim_end_matches('/'))
+    }
 }
 
 /// The field a keyword sets, and what the keyword alone means.
@@ -258,6 +290,36 @@ mod tests {
         assert_eq!(quote("a b"), "\"a b\"");
         assert_eq!(quote(""), "\"\"");
         assert_eq!(quote("say \"hi\""), "\"say \\\"hi\\\"\"");
+    }
+
+    #[test]
+    fn links_relative_to_the_root_folder_are_full() {
+        let text = "ltm virtual P/vs {\n    destination P/10.0.0.1:https\n    pool P/p\n    rules {\n        P/r\n    }\n}\n\
+                    ltm pool P/p {\n    monitor min 1 of { Common/tcp Common/http }\n}\n\
+                    ltm rule P/r {\nwhen HTTP_REQUEST {\n}\n}\n";
+        let read = read_objects(text, "/", &schema());
+        let get = |kind: &str| {
+            read.inputs
+                .iter()
+                .find(|i| i.kind == Kind::new(kind))
+                .unwrap()
+        };
+        let server = get("ltm virtual");
+        assert_eq!(server.name.as_deref(), Some("/P/vs"));
+        assert_eq!(server.words["default-pool"].as_ref(), "/P/p");
+        assert_eq!(server.lists["rules"], ["/P/r".into()]);
+        let pool = get("ltm pool");
+        assert_eq!(
+            pool.words["monitor"].as_ref(),
+            "min 1 of { /Common/tcp /Common/http }"
+        );
+        // The braces of the text form add a line break before and after.
+        assert_eq!(
+            get("ltm rule").code.as_deref(),
+            Some("when HTTP_REQUEST {\n}")
+        );
+        // A default is not a word: the model gives it.
+        assert!(!server.words.contains_key("enabled"));
     }
 
     #[test]
