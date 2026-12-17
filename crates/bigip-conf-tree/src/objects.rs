@@ -172,6 +172,27 @@ fn plain(value: &str) -> String {
     unescape(unquote(value))
 }
 
+/// The word with the quotes of tmsh, if it needs them. This is the one
+/// implementation of the tmsh quotes: the reader removes them again, so
+/// a word that is quoted here and read there keeps its value.
+///
+/// A word of letters, digits and `_-./:%,+=@` needs no quotes. Every other
+/// word, and the empty word, goes in double quotes, with a backslash before a
+/// backslash or a double quote. A word in quotes is one value for tmsh, also if
+/// it holds a space, a brace or a `;`. tmsh still reads `none` in quotes as
+/// the removal of a value.
+#[must_use]
+pub fn quote(word: &str) -> std::borrow::Cow<'_, str> {
+    let plain = !word.is_empty()
+        && word
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-./:%,+=@".contains(&byte));
+    if plain {
+        return word.into();
+    }
+    format!("\"{}\"", word.replace('\\', "\\\\").replace('"', "\\\"")).into()
+}
+
 #[cfg(test)]
 mod tests {
     use bigip_object::{Coverage, ObjectRef, View};
@@ -213,6 +234,30 @@ mod tests {
         let read = read_objects(source, "/Common", &schema());
         assert!(read.complete);
         View::build("text", &schema(), Coverage::Everything, read.inputs).unwrap()
+    }
+
+    #[test]
+    fn a_word_that_is_quoted_reads_back_the_same() {
+        for word in [
+            "/Common/web%2.8443",
+            "",
+            "a b",
+            "a;b",
+            "say \"hi\"",
+            "C:\\x",
+            "it's",
+            "$(reboot)",
+            "{",
+            "}",
+            "two\nlines",
+            "/Common/http and /Common/tcp",
+        ] {
+            assert_eq!(plain(&quote(word)), word, "{word}");
+        }
+        assert_eq!(quote("/Common/web"), "/Common/web");
+        assert_eq!(quote("a b"), "\"a b\"");
+        assert_eq!(quote(""), "\"\"");
+        assert_eq!(quote("say \"hi\""), "\"say \\\"hi\\\"\"");
     }
 
     #[test]
