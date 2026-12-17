@@ -1118,17 +1118,107 @@ fn ltm_policy_references(
     Some(out)
 }
 
-/// `(kind, path)` refs of one action or condition of an LTM policy rule.
+/// One word of an action or condition of an LTM policy rule. A quoted word is
+/// text: it is never a keyword, and it keeps its spaces.
+struct PolicyWord {
+    text: String,
+    quoted: bool,
+}
+
+/// The words of one entry. Quotes and escapes follow tmsh, so a quoted value
+/// with a space stays one word.
+fn policy_words(entry: &str) -> Vec<PolicyWord> {
+    let mut words = Vec::new();
+    let mut text = String::new();
+    let (mut quoted, mut in_quote, mut escape) = (false, false, false);
+    for ch in entry.chars() {
+        if escape {
+            text.push(ch);
+            escape = false;
+            continue;
+        }
+        match ch {
+            '\\' => escape = true,
+            '"' => {
+                in_quote = !in_quote;
+                quoted = true;
+            }
+            c if c.is_whitespace() && !in_quote => {
+                if !text.is_empty() || quoted {
+                    words.push(PolicyWord {
+                        text: std::mem::take(&mut text),
+                        quoted,
+                    });
+                }
+                quoted = false;
+            }
+            c => text.push(c),
+        }
+    }
+    if !text.is_empty() || quoted {
+        words.push(PolicyWord { text, quoted });
+    }
+    words
+}
+
+/// Options whose next word is text, such as a header value or a message.
+/// Words such as `host` and `path` also select an operand in a condition, so
+/// they are not here.
+const POLICY_TEXT_OPTIONS: &[&str] = &[
+    "value",
+    "name",
+    "message",
+    "expression",
+    "location",
+    "tcl",
+    "text",
+];
+
+/// `(kind, path)` refs of one action or condition of an LTM policy rule. Only
+/// a keyword that is not quoted, not the value of a text option and not in a
+/// `values { }` list names an object.
 fn policy_entry_refs(entry: &str) -> Vec<(String, String)> {
-    let tokens: Vec<&str> = entry.split_whitespace().collect();
+    let words = policy_words(entry);
     // A Tcl expression or a log message is text, not a name.
-    if matches!(tokens.first(), Some(&("tcl" | "log")) | None) {
+    if matches!(
+        words.first().map(|word| word.text.as_str()),
+        Some("tcl" | "log") | None
+    ) {
         return Vec::new();
     }
-    let has = |word: &str| tokens.contains(&word);
+    let has = |keyword: &str| {
+        words
+            .iter()
+            .any(|word| !word.quoted && word.text == keyword)
+    };
     let mut out = Vec::new();
-    for pair in tokens.windows(2) {
-        let kind = match pair[0] {
+    let mut depth = 0usize;
+    let mut text_follows = false;
+    for (index, word) in words.iter().enumerate() {
+        if text_follows {
+            text_follows = false;
+            continue;
+        }
+        if word.quoted {
+            continue;
+        }
+        match word.text.as_str() {
+            "{" => {
+                depth += 1;
+                continue;
+            }
+            "}" => {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            _ if depth > 0 => continue,
+            option if POLICY_TEXT_OPTIONS.contains(&option) => {
+                text_follows = true;
+                continue;
+            }
+            _ => {}
+        }
+        let kind = match word.text.as_str() {
             "pool" | "clone-pool" => Some("ltm pool"),
             "snatpool" => Some("ltm snatpool"),
             "virtual" | "internal-virtual" => Some("ltm virtual"),
@@ -1139,7 +1229,9 @@ fn policy_entry_refs(entry: &str) -> Vec<(String, String)> {
             _ => None,
         };
         if let Some(kind) = kind
-            && let Some(path) = single_reference(pair[1])
+            && let Some(next) = words.get(index + 1)
+            && next.text != "{"
+            && let Some(path) = single_reference(&next.text)
         {
             out.push((kind.to_owned(), path));
         }
@@ -1732,6 +1824,36 @@ mod tests {
         "ltm virtual /T/front {\n    destination /T/10.0.0.30:443\n    per-flow-request-access-policy /T/prp\n",
         "    policies {\n        /T/route { }\n    }\n    profiles {\n        /T/login { }\n        /T/dos { }\n    }\n}\n",
     );
+
+    /// A quoted value is text, and a quoted name keeps its spaces.
+    #[test]
+    fn a_policy_reads_quoted_words_as_text() {
+        let header = r#"http-header replace name X-Hint value "pool /Common/evil""#;
+        assert_eq!(
+            super::policy_entry_refs(header),
+            Vec::<(String, String)>::new()
+        );
+        let spaced = r#"forward select pool "/Common/my pool""#;
+        assert_eq!(
+            super::policy_entry_refs(spaced),
+            [("ltm pool".to_owned(), "/Common/my pool".to_owned())]
+        );
+        let listed = "http-uri path starts-with values { pool /Common/x }";
+        assert_eq!(
+            super::policy_entry_refs(listed),
+            Vec::<(String, String)>::new()
+        );
+        let escaped = r#"http-header insert name X value "a \"pool\" b""#;
+        assert_eq!(
+            super::policy_entry_refs(escaped),
+            Vec::<(String, String)>::new()
+        );
+        let datagroup = "http-host host matches datagroup /Common/hosts";
+        assert_eq!(
+            super::policy_entry_refs(datagroup),
+            [("ltm data-group".to_owned(), "/Common/hosts".to_owned())]
+        );
+    }
 
     /// LTM policy rules link to what their actions and conditions name, and
     /// the access chain links profile, policy, items, agents and groups.
