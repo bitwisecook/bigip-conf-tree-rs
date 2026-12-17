@@ -17,6 +17,7 @@ pub mod parser;
 pub mod profile_graph;
 pub mod range;
 pub mod refs;
+pub mod tmsh;
 pub mod value;
 
 pub use model::index::ConfigIndex;
