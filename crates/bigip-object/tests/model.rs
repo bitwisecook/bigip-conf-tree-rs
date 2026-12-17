@@ -603,3 +603,65 @@ fn a_walk_reaches_each_object_once_with_its_path_and_limit() {
         "{names:?}"
     );
 }
+
+#[test]
+fn the_order_puts_each_object_after_what_it_needs() {
+    use bigip_object::order;
+    let view = view();
+    let order = order::objects(&view);
+    assert_eq!(order.objects.len(), view.ids().len());
+    assert_eq!(order.loops, Vec::<Vec<NodeId>>::new());
+    let ranks = order.ranks();
+    let rank = |kind: &str, name: &str| ranks[&get(&view, kind, name).id()];
+    assert!(rank("ltm pool", "/A/web") < rank("ltm virtual", "/A/checkout"));
+    assert!(rank("ltm rule", "/A/route") < rank("ltm virtual", "/A/checkout"));
+    assert!(rank("ltm node", "/Common/web1") < rank("ltm pool", "/A/web"));
+    // The rule names a pool in its code.
+    assert!(rank("ltm pool", "/A/green") < rank("ltm rule", "/A/route"));
+    let member = view
+        .get(&ObjectRef::new("ltm pool", "/A/web").part(MEMBER, "/Common/web1:80"))
+        .unwrap();
+    assert!(rank("ltm pool", "/A/web") < ranks[&member.id()]);
+    assert!(rank("ltm node", "/Common/web1") < ranks[&member.id()]);
+    assert_eq!(order, order::objects(&view.clone()));
+}
+
+#[test]
+fn a_loop_of_links_is_reported() {
+    use bigip_object::order;
+    let schema = Schema::new([
+        KindSchema::new("ltm pool").field(Field::new("backup", Form::link("ltm pool")))
+    ]);
+    let view = View::build(
+        "lab",
+        &schema,
+        Coverage::Everything,
+        vec![
+            Input::new("ltm pool", "/A/a").word("backup", "/A/b"),
+            Input::new("ltm pool", "/A/b").word("backup", "/A/a"),
+            Input::new("ltm pool", "/A/c"),
+        ],
+    )
+    .unwrap();
+    let order = order::objects(&view);
+    let names = |ids: &[NodeId]| -> Vec<String> {
+        ids.iter()
+            .map(|id| view.name_of(*id).unwrap().into_owned())
+            .collect()
+    };
+    assert_eq!(order.loops.len(), 1);
+    assert_eq!(names(&order.loops[0]), ["/A/a", "/A/b"]);
+}
+
+#[test]
+fn the_kinds_come_in_the_order_of_the_links_of_the_schema() {
+    use bigip_object::order;
+    let kinds: Vec<String> = order::kinds(&schema())
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let at = |kind: &str| kinds.iter().position(|k| k == kind).unwrap();
+    assert!(at("ltm node") < at("ltm pool members"));
+    assert!(at("ltm pool") < at("ltm pool members"));
+    assert!(at("ltm pool") < at("ltm virtual"));
+}

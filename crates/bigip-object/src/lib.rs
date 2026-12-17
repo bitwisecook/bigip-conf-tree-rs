@@ -38,6 +38,7 @@ mod input;
 mod kind;
 pub mod name;
 mod observation;
+pub mod order;
 mod schema;
 mod state;
 mod value;
