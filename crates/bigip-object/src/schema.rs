@@ -229,6 +229,10 @@ pub struct Schema {
     /// Kinds of which BIG-IP supplies some itself, in files that a saved
     /// configuration does not include.
     pub supplied: Vec<Kind>,
+    /// The digest of the compiled catalogue that gave the schema, if one did.
+    /// A view records it, so an observation, a plan and an audit name the same
+    /// rules.
+    pub digest: Option<Box<str>>,
 }
 
 impl Schema {
@@ -238,6 +242,7 @@ impl Schema {
         Self {
             kinds: kinds.into_iter().map(|k| (k.kind.clone(), k)).collect(),
             supplied: vec![],
+            digest: None,
         }
     }
 

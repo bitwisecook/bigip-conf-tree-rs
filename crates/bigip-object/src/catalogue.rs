@@ -446,6 +446,7 @@ impl Catalogue {
             .filter(|kind| kind.supplied)
             .map(|kind| Kind::new(&kind.id))
             .collect();
+        schema.digest = Some(format!("sha256:{}", self.digest()).into());
         schema
     }
 

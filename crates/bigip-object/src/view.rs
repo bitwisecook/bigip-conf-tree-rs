@@ -241,6 +241,12 @@ impl View {
         &self.0.schema
     }
 
+    /// The digest of the catalogue whose rules made the view, if one did.
+    #[must_use]
+    pub fn catalogue(&self) -> Option<&str> {
+        self.0.schema.digest.as_deref()
+    }
+
     /// How much was read.
     #[must_use]
     pub fn coverage(&self) -> &Coverage {

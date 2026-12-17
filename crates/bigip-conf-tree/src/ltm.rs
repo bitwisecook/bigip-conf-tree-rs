@@ -51,5 +51,6 @@ pub fn schema() -> Schema {
         .filter(|kind| kind.supplied)
         .map(|kind| Kind::new(&kind.id))
         .collect();
+    schema.digest = Some(format!("sha256:{}", catalogue().digest()).into());
     schema
 }

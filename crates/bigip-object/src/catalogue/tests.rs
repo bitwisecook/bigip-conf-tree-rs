@@ -201,6 +201,8 @@ fn the_schema_of_a_kind_comes_from_its_parts() {
         Record::new(Part::Tmsh, "kind", "net/vlan").with("component", "net vlan"),
     ]);
     let schema = catalogue.schema();
+    let digest = format!("sha256:{}", catalogue.digest());
+    assert_eq!(schema.digest.as_deref(), Some(digest.as_str()));
     let member = schema.get(&Kind::new("ltm pool members")).unwrap();
     let names: Vec<_> = member.fields.iter().map(|f| &*f.name).collect();
     // A reviewed kind has only its reviewed fields, in their order.
