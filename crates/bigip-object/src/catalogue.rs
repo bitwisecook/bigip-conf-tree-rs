@@ -432,13 +432,15 @@ impl Catalogue {
         }
     }
 
-    /// The schema of every kind that the model or tmsh part describes. A
-    /// reviewed kind has its reviewed fields; any other kind has its captured
-    /// fields, and is only for reading.
+    /// The schema of every kind of object that a part describes. A kind with
+    /// reviewed fields has those; any other kind has its captured fields, and
+    /// is only for reading.
     #[must_use]
     pub fn schema(&self) -> Schema {
         let kinds = self.kinds();
-        let mut schema = Schema::new(kinds.iter().map(KindEntry::schema));
+        // A family, such as `ltm/monitor/*`, is not a kind of object.
+        let objects = kinds.iter().filter(|kind| !kind.id.ends_with('*'));
+        let mut schema = Schema::new(objects.map(KindEntry::schema));
         schema.supplied = kinds
             .iter()
             .filter(|kind| kind.supplied)
@@ -521,7 +523,8 @@ impl Catalogue {
                     kind: get("kind"),
                     driver: get("driver"),
                     version: get("version"),
-                    build: get("build"),
+                    build: record.get("build").map(Into::into),
+                    route: record.get("route").map(Into::into),
                     member: record.get("member").map(Into::into),
                     evidence: record.get("evidence").map(Into::into),
                 }
@@ -631,7 +634,10 @@ impl KindEntry {
     #[must_use]
     pub fn schema(&self) -> KindSchema {
         let mut schema = KindSchema::new(&self.id);
-        let fields = self.fields.iter().filter(|f| f.reviewed || !self.reviewed);
+        // A kind with reviewed fields has only those. Any other kind has its
+        // captured fields, for reading.
+        let reviewed = self.fields.iter().any(|field| field.reviewed);
+        let fields = self.fields.iter().filter(|f| f.reviewed || !reviewed);
         for field in fields {
             if *field.form == *"code" {
                 let rest = field.rest.as_deref().unwrap_or(&field.name);
@@ -815,8 +821,10 @@ pub struct Capability {
     pub driver: Box<str>,
     /// The BIG-IP version.
     pub version: Box<str>,
-    /// The BIG-IP build.
-    pub build: Box<str>,
+    /// The BIG-IP build, or `None` for each build of the version.
+    pub build: Option<Box<str>>,
+    /// The route of the adaptor that carries the operation, if it has one.
+    pub route: Option<Box<str>>,
     /// The member of a device group, if the evidence is for one.
     pub member: Option<Box<str>>,
     /// Where the evidence is.

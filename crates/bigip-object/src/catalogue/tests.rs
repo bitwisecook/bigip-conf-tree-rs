@@ -144,8 +144,8 @@ fn composite_fields_presets_display_names_cycles_and_effects() {
     assert_eq!(effect.on.as_deref(), Some("ltm/virtual"));
     let capability = &catalogue.capabilities()[0];
     assert_eq!(
-        (&*capability.version, &*capability.build),
-        ("21.1.0.4", "0.0.3")
+        (&*capability.version, capability.build.as_deref()),
+        ("21.1.0.4", Some("0.0.3"))
     );
     assert_eq!(catalogue.sources()[0].scope.as_ref(), "public");
 }
