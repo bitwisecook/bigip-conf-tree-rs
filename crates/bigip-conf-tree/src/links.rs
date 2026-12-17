@@ -18,7 +18,7 @@
 
 use std::collections::BTreeSet;
 
-use bigip_object::{Kind, Object, ObjectRef, Via, View, name::candidates_in_code};
+use bigip_object::{Object, ObjectRef, Via, View, name::candidates_in_code};
 use tcl_irules::extract_irules_object_references;
 use tcl_lexer::LineIndex;
 
@@ -62,7 +62,8 @@ pub fn document_links(source: &str) -> Vec<BigipLink> {
         };
         let body_start = span.start + open + 1;
         let body = &source[body_start..span.end.saturating_sub(1).max(body_start)];
-        if is_rule(object.kind()) {
+        let has_code = read.view.schema().get(object.kind());
+        if has_code.is_some_and(|known| known.code.is_some()) {
             out.extend(code_links(
                 source, &lines, &read.view, object, body_start, body,
             ));
@@ -71,10 +72,6 @@ pub fn document_links(source: &str) -> Vec<BigipLink> {
         }
     }
     out
-}
-
-fn is_rule(kind: &Kind) -> bool {
-    matches!(kind.as_str(), "ltm rule" | "gtm rule")
 }
 
 fn line_of(source: &str, lines: &LineIndex, object: Object<'_>) -> Option<u32> {

@@ -1,0 +1,25 @@
+# Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
+# SPDX-License-Identifier: MIT
+#
+# The reviewed layer of the model, tmsh and REST parts for GTM iRules. The
+# facts come from the public tmsh and iControl REST references: a GTM iRule has
+# the same form as an LTM iRule.
+
+[source]
+name = "gtm"
+origin = "Reviewed by hand from the public tmsh and iControl REST references"
+scope = "public"
+layer = "reviewed"
+
+[[kind]]
+id = "gtm/rule"
+display = "GTM iRule"
+tmsh = "gtm rule"
+rest = "/mgmt/tm/gtm/rule"
+tm = "tm:gtm:rule:rulestate"
+
+[[kind.field]]
+name = "definition"
+form = "code"
+rest = "apiAnonymous"
+display = "Definition"

@@ -16,7 +16,7 @@ fn input(name: &str, form: Form, bytes: &str) -> Input {
 }
 
 #[test]
-fn the_package_inputs_give_the_five_kinds_and_every_tmsh_topic() {
+fn the_package_inputs_give_the_reviewed_kinds_and_every_tmsh_topic() {
     let catalogue = compile(&own_inputs()).unwrap();
     let pool = catalogue.kind("ltm/pool").unwrap();
     assert!(pool.reviewed);
@@ -45,9 +45,12 @@ fn the_package_inputs_give_the_five_kinds_and_every_tmsh_topic() {
     let rule = schema.get(&Kind::new("ltm rule")).unwrap();
     assert_eq!(rule.code.as_deref(), Some("apiAnonymous"));
     assert!(schema.supplied.contains(&Kind::new("ltm monitor *")));
+    // A GTM iRule has code, as an LTM iRule has.
+    let rule = schema.get(&Kind::new("gtm rule")).unwrap();
+    assert_eq!(rule.code.as_deref(), Some("apiAnonymous"));
     // Every input has a record of its origin and scope.
     let sources = catalogue.sources();
-    assert_eq!(sources.len(), 2);
+    assert_eq!(sources.len(), 3);
     assert!(
         sources
             .iter()

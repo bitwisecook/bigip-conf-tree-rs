@@ -34,8 +34,8 @@ pub fn catalogue() -> &'static Catalogue {
     })
 }
 
-/// Returns the schema of the reviewed kinds: virtual servers, pools, members,
-/// nodes and iRules, from the model and tmsh parts of the catalogue.
+/// Returns the schema of the reviewed kinds, such as virtual servers, pools,
+/// members, nodes and iRules, from the model and tmsh parts of the catalogue.
 ///
 /// A reader also searches the fields that are not in the schema for the names
 /// of other objects.
