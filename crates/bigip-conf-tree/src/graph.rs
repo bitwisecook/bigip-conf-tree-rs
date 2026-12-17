@@ -545,13 +545,55 @@ impl<'a> EdgeBuilder<'a> {
             return;
         };
         for (target_kind, target_path) in spec_refs {
-            for &kind in &self.reg.candidate_registry_kinds_for_display(&target_kind) {
+            let kinds = self.reg.candidate_registry_kinds_for_display(&target_kind);
+            if kinds.is_empty() {
+                // The registry does not know this kind: match the header.
+                if let Some(target_id) = self.resolve_by_header(&target_kind, &target_path, node) {
+                    self.push(&node.node_id, target_id, key.to_owned(), &target_kind);
+                }
+                continue;
+            }
+            for &kind in &kinds {
                 let reference = normalise_reference_for_kind(kind, &target_path);
                 if let Some(target_id) = self.resolve(kind, &reference, &node.module) {
                     self.push(&node.node_id, target_id, key.to_owned(), kind);
                 }
             }
         }
+    }
+
+    /// Resolve a reference to a kind that the registry does not know, by the
+    /// headers of the nodes: `display` is `module object_type`, or a family
+    /// such as `apm policy agent`. A relative name is looked up in the
+    /// partition of `owner`, then in Common.
+    fn resolve_by_header(
+        &self,
+        display: &str,
+        reference: &str,
+        owner: &ObjectNode,
+    ) -> Option<String> {
+        let (module, object_type) = display.split_once(' ')?;
+        let family = format!("{object_type} ");
+        let clean = clean_reference_name(reference).trim();
+        if clean.is_empty() {
+            return None;
+        }
+        let candidates = reference_candidates(clean, &owner.identifier, "Common");
+        let header_matches = |n: &ObjectNode| {
+            n.module == module
+                && (n.object_type == object_type || n.object_type.starts_with(&family))
+        };
+        for candidate in &candidates {
+            for (_uri, nodes) in self.nodes_by_uri {
+                if let Some(n) = nodes
+                    .iter()
+                    .find(|n| header_matches(n) && n.identifier == *candidate)
+                {
+                    return Some(n.node_id.clone());
+                }
+            }
+        }
+        None
     }
 
     /// Legacy key path: candidate kinds for the property name.
@@ -718,18 +760,24 @@ pub(crate) fn pilot_references(
 
     // `ListSpec(ProfileAttachmentSpec | PersistenceAttachmentSpec)` — a
     // keyed-block list where each item's key IS the referenced path.
-    if let Some(attach_kind) = match (module, object_type, property) {
-        ("ltm", "virtual", "profiles") => Some("ltm profile"),
-        ("ltm", "virtual", "persist") => Some("ltm persistence"),
+    // The profiles of a virtual server also come from other modules: access,
+    // DoS, bot defense and protocol inspection. Profile names are unique
+    // across the families, so at most one of them resolves.
+    if let Some(attach_kinds) = match (module, object_type, property) {
+        ("ltm", "virtual", "profiles") => Some(VIRTUAL_PROFILE_FAMILIES),
+        ("ltm", "virtual", "persist") => Some(&["ltm persistence"][..]),
         _ => None,
     } {
-        let refs = parse_keyed_block_entries(raw)
-            .into_iter()
-            .filter_map(|(key, _body)| {
-                let k = key.trim();
-                (!k.is_empty()).then(|| (attach_kind.to_owned(), k.to_owned()))
-            })
-            .collect();
+        let mut refs = Vec::new();
+        for (key, _body) in parse_keyed_block_entries(raw) {
+            let key = key.trim();
+            if key.is_empty() {
+                continue;
+            }
+            for kind in attach_kinds {
+                refs.push(((*kind).to_owned(), key.to_owned()));
+            }
+        }
         return Some(refs);
     }
 
@@ -772,6 +820,12 @@ pub(crate) fn pilot_references(
     }
 
     if let Some(refs) = firewall_references(module, object_type, property, raw) {
+        return Some(refs);
+    }
+    if let Some(refs) = ltm_policy_references(module, object_type, property, raw) {
+        return Some(refs);
+    }
+    if let Some(refs) = access_references(module, object_type, property, raw) {
         return Some(refs);
     }
 
@@ -1026,6 +1080,147 @@ fn firewall_references(
         return Some(refs);
     }
     None
+}
+
+/// The profile families a virtual server can attach in `profiles`.
+const VIRTUAL_PROFILE_FAMILIES: &[&str] = &[
+    "ltm profile",
+    "apm profile",
+    "security dos profile",
+    "security bot-defense profile",
+    "security protocol-inspection profile",
+];
+
+/// References of the rules of an LTM policy: what each action and condition
+/// names. BIG-IP refuses to delete a pool, SNAT pool, virtual server or data
+/// group that a rule names, in a draft as in a published policy (lab,
+/// 21.1.0.4). `None` when the property is not the rules of an LTM policy.
+fn ltm_policy_references(
+    module: &str,
+    object_type: &str,
+    property: &str,
+    raw: &str,
+) -> Option<Vec<(String, String)>> {
+    if (module, object_type, property) != ("ltm", "policy", "rules") {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (_rule, rule_body) in parse_keyed_block_entries(raw) {
+        for (section, value) in parse_properties_with_spans(&rule_body) {
+            if !matches!(section.as_str(), "actions" | "conditions") {
+                continue;
+            }
+            for (_index, entry) in parse_keyed_block_entries(&value.value) {
+                out.extend(policy_entry_refs(&entry));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `(kind, path)` refs of one action or condition of an LTM policy rule.
+fn policy_entry_refs(entry: &str) -> Vec<(String, String)> {
+    let tokens: Vec<&str> = entry.split_whitespace().collect();
+    // A Tcl expression or a log message is text, not a name.
+    if matches!(tokens.first(), Some(&("tcl" | "log")) | None) {
+        return Vec::new();
+    }
+    let has = |word: &str| tokens.contains(&word);
+    let mut out = Vec::new();
+    for pair in tokens.windows(2) {
+        let kind = match pair[0] {
+            "pool" | "clone-pool" => Some("ltm pool"),
+            "snatpool" => Some("ltm snatpool"),
+            "virtual" | "internal-virtual" => Some("ltm virtual"),
+            "datagroup" => Some("ltm data-group"),
+            "policy" if has("asm") => Some("asm policy"),
+            "from-profile" if has("l7dos") => Some("security dos profile"),
+            "from-profile" if has("bot-defense") => Some("security bot-defense profile"),
+            _ => None,
+        };
+        if let Some(kind) = kind
+            && let Some(path) = single_reference(pair[1])
+        {
+            out.push((kind.to_owned(), path));
+        }
+    }
+    out
+}
+
+/// References of an access policy: the profile to its policy and
+/// customisation groups, the policy to its items, each item to its agents and
+/// the items its branches lead to, and each agent to its customisation group.
+/// A virtual server names its per-request policy. `None` for other properties.
+fn access_references(
+    module: &str,
+    object_type: &str,
+    property: &str,
+    raw: &str,
+) -> Option<Vec<(String, String)>> {
+    let single = |kind: &str| {
+        Some(
+            single_reference(raw)
+                .map(|path| (kind.to_owned(), path))
+                .into_iter()
+                .collect(),
+        )
+    };
+    match (module, object_type, property) {
+        ("ltm", "virtual", "per-flow-request-access-policy")
+        | ("apm", "profile access", "access-policy") => single("apm policy access-policy"),
+        (
+            "apm",
+            "profile access",
+            "customization-group"
+            | "eps-group"
+            | "errormap-group"
+            | "framework-installation-group"
+            | "general-ui-group"
+            | "logout-group",
+        ) => single("apm policy customization-group"),
+        ("apm", agent, "customization-group") if agent.starts_with("policy agent ") => {
+            single("apm policy customization-group")
+        }
+        ("apm", "policy access-policy", "start-item" | "default-ending") => {
+            single("apm policy policy-item")
+        }
+        ("apm", "policy access-policy", "items") => Some(
+            parse_keyed_block_entries(raw)
+                .into_iter()
+                .filter_map(|(item, _)| single_reference(&item))
+                .map(|path| ("apm policy policy-item".to_owned(), path))
+                .collect(),
+        ),
+        // Each agent entry names its type, which is part of the agent's header.
+        ("apm", "policy policy-item", "agents") => Some(
+            parse_keyed_block_entries(raw)
+                .into_iter()
+                .filter_map(|(agent, body)| {
+                    let tokens: Vec<&str> = body.split_whitespace().collect();
+                    let agent_type = tokens
+                        .windows(2)
+                        .find(|pair| pair[0] == "type")
+                        .map(|pair| pair[1])?;
+                    Some((
+                        format!("apm policy agent {agent_type}"),
+                        single_reference(&agent)?,
+                    ))
+                })
+                .collect(),
+        ),
+        ("apm", "policy policy-item", "rules") => {
+            let tokens: Vec<&str> = raw.split_whitespace().collect();
+            Some(
+                tokens
+                    .windows(2)
+                    .filter(|pair| pair[0] == "next-item")
+                    .filter_map(|pair| single_reference(pair[1]))
+                    .map(|path| ("apm policy policy-item".to_owned(), path))
+                    .collect(),
+            )
+        }
+        _ => None,
+    }
 }
 
 /// The one object name in `raw`, or `None` for an empty value or `none`.
@@ -1501,6 +1696,134 @@ mod tests {
         // `none` and `automap` name nothing, so the trial policy has no users
         // through the global rules and n2 links to no translation.
         assert!(!linked(("firewall global-rules", ""), trial));
+    }
+
+    /// LTM policy and access policy shapes, as BIG-IP 21.1 lists them.
+    const POLICY_SAMPLE: &str = concat!(
+        "ltm pool /T/web { }\n",
+        "ltm pool /T/mirror { }\n",
+        "ltm snatpool /T/sp { members { /T/10.0.0.9 } }\n",
+        "ltm data-group internal /T/hosts { type string }\n",
+        "ltm virtual /T/inner { destination /T/10.0.0.20:80 }\n",
+        "asm policy /T/waf { encoding utf-8 }\n",
+        "security dos profile /T/dos { }\n",
+        "ltm policy /T/route {\n    rules {\n        r1 {\n            actions {\n",
+        "                0 {\n                    forward\n                    select\n                    pool /T/web\n                }\n",
+        "                1 {\n                    forward\n                    select\n                    snatpool /T/sp\n                }\n",
+        "                2 {\n                    asm\n                    enable\n                    policy /T/waf\n                }\n",
+        "                3 {\n                    l7dos\n                    enable\n                    from-profile /T/dos\n                }\n",
+        "                4 {\n                    tcl\n                    set-variable\n                    expression \"pool /T/mirror\"\n                    name x\n                }\n",
+        "            }\n            conditions {\n",
+        "                0 {\n                    http-host\n                    host\n                    datagroup /T/hosts\n                }\n",
+        "            }\n        }\n",
+        "        r2 {\n            actions {\n                0 {\n                    forward\n                    select\n                    virtual /T/inner\n                }\n            }\n            ordinal 1\n        }\n",
+        "    }\n    strategy /Common/first-match\n}\n",
+        "apm policy customization-group /T/logout { type logout }\n",
+        "apm policy customization-group /T/deny_ag { type logout }\n",
+        "apm policy agent ending-deny /T/deny_ag {\n    customization-group /T/deny_ag\n}\n",
+        "apm policy agent logon-page /T/logon_ag { }\n",
+        "apm policy policy-item /T/ent {\n    rules {\n        {\n            caption fallback\n            next-item /T/logon\n        }\n    }\n}\n",
+        "apm policy policy-item /T/logon {\n    agents {\n        /T/logon_ag {\n            type logon-page\n        }\n    }\n",
+        "    rules {\n        {\n            caption fallback\n            next-item /T/deny\n        }\n    }\n}\n",
+        "apm policy policy-item /T/deny {\n    agents {\n        /T/deny_ag {\n            type ending-deny\n        }\n    }\n    rules none\n}\n",
+        "apm policy access-policy /T/login {\n    default-ending /T/deny\n    items {\n        /T/deny { priority 3 }\n        /T/ent { priority 1 }\n        /T/logon { priority 2 }\n    }\n    start-item /T/ent\n    type access-policy\n}\n",
+        "apm policy access-policy /T/prp {\n    items none\n    type per-rq-policy\n}\n",
+        "apm profile access /T/login {\n    access-policy /T/login\n    customization-group /T/logout\n}\n",
+        "ltm virtual /T/front {\n    destination /T/10.0.0.30:443\n    per-flow-request-access-policy /T/prp\n",
+        "    policies {\n        /T/route { }\n    }\n    profiles {\n        /T/login { }\n        /T/dos { }\n    }\n}\n",
+    );
+
+    /// LTM policy rules link to what their actions and conditions name, and
+    /// the access chain links profile, policy, items, agents and groups.
+    #[test]
+    fn policy_rules_and_access_chains_link_to_what_they_use() {
+        let src = POLICY_SAMPLE;
+        let cfg = parse_bigip_conf(src, "T");
+        let ctx = GraphContext::new();
+        let uri = "file:///policies.conf".to_string();
+        let graph = build_bigip_object_graph(
+            &[(uri.clone(), src.to_string())],
+            &[(uri.clone(), &cfg)],
+            &ctx,
+        );
+        let nodes = &graph.nodes_by_uri[0].1;
+        let id = |object_type: &str, identifier: &str| {
+            nodes
+                .iter()
+                .find(|n| n.object_type == object_type && n.identifier == identifier)
+                .unwrap_or_else(|| panic!("missing {object_type} {identifier}"))
+                .node_id
+                .clone()
+        };
+        let edges: Vec<(String, String)> = graph
+            .edges
+            .iter()
+            .map(|e| (e.source_id.clone(), e.target_id.clone()))
+            .collect();
+        let linked = |from: (&str, &str), to: (&str, &str)| {
+            edges.contains(&(id(from.0, from.1), id(to.0, to.1)))
+        };
+        let route = ("policy", "/T/route");
+        let front = ("virtual", "/T/front");
+        let expected = [
+            (route, ("pool", "/T/web")),
+            (route, ("snatpool", "/T/sp")),
+            (route, ("policy", "/T/waf")),
+            (route, ("dos profile", "/T/dos")),
+            (route, ("data-group internal", "/T/hosts")),
+            (route, ("virtual", "/T/inner")),
+            (front, route),
+            (front, ("profile access", "/T/login")),
+            (front, ("dos profile", "/T/dos")),
+            (front, ("policy access-policy", "/T/prp")),
+            (
+                ("profile access", "/T/login"),
+                ("policy access-policy", "/T/login"),
+            ),
+            (
+                ("profile access", "/T/login"),
+                ("policy customization-group", "/T/logout"),
+            ),
+            (
+                ("policy access-policy", "/T/login"),
+                ("policy policy-item", "/T/ent"),
+            ),
+            (
+                ("policy access-policy", "/T/login"),
+                ("policy policy-item", "/T/logon"),
+            ),
+            (
+                ("policy access-policy", "/T/login"),
+                ("policy policy-item", "/T/deny"),
+            ),
+            (
+                ("policy policy-item", "/T/ent"),
+                ("policy policy-item", "/T/logon"),
+            ),
+            (
+                ("policy policy-item", "/T/logon"),
+                ("policy policy-item", "/T/deny"),
+            ),
+            (
+                ("policy policy-item", "/T/logon"),
+                ("policy agent logon-page", "/T/logon_ag"),
+            ),
+            (
+                ("policy policy-item", "/T/deny"),
+                ("policy agent ending-deny", "/T/deny_ag"),
+            ),
+            (
+                ("policy agent ending-deny", "/T/deny_ag"),
+                ("policy customization-group", "/T/deny_ag"),
+            ),
+        ];
+        let missing: Vec<_> = expected
+            .iter()
+            .filter(|(from, to)| !linked(*from, *to))
+            .collect();
+        assert!(missing.is_empty(), "missing edges: {missing:?}");
+        // The text of a Tcl expression names nothing.
+        assert!(!linked(route, ("pool", "/T/mirror")));
     }
 
     #[test]
