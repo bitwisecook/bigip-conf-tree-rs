@@ -22,6 +22,10 @@ pub struct Input {
     pub lists: BTreeMap<Box<str>, Vec<Box<str>>>,
     /// Objects that are part of this one.
     pub parts: Vec<Input>,
+    /// How many times the source stated each collection of parts, such as the
+    /// members of a pool. An absent name means that the source left the
+    /// collection out. More than one statement is ambiguous.
+    pub collections: BTreeMap<Box<str>, usize>,
     /// Its code. Any object named in it may be in use, by full or short name.
     pub code: Option<Box<str>>,
     /// Text of everything the schema does not describe. Any object whose full
@@ -66,6 +70,7 @@ impl Input {
             words: BTreeMap::new(),
             lists: BTreeMap::new(),
             parts: vec![],
+            collections: BTreeMap::new(),
             code: None,
             unread: vec![],
             code_names: None,

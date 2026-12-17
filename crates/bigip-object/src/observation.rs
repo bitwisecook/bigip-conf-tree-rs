@@ -75,12 +75,21 @@ impl Observation {
     /// view from an archive and one from REST compare equal for equal data.
     #[must_use]
     pub fn same_facts(&self, other: &Self) -> bool {
+        // An opaque field has the native name and form of its source, so two
+        // sources never agree on it. Only the described fields are facts.
+        let described = |observation: &Self| {
+            let fields = observation.fields.iter();
+            fields
+                .filter(|(_, state)| !matches!(state, FieldState::Opaque(_)))
+                .count()
+        };
         self.key == other.key
             && self.presence == other.presence
-            && self.fields.len() == other.fields.len()
+            && described(self) == described(other)
             && self
                 .fields
                 .iter()
+                .filter(|(_, state)| !matches!(state, FieldState::Opaque(_)))
                 .all(|(name, state)| other.fields.get(name).is_some_and(|o| o.same_value(state)))
             && self.parts.len() == other.parts.len()
             && self

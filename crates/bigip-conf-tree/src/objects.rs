@@ -248,6 +248,7 @@ fn read_body(
         let name = field.name.as_ref();
         match &field.form {
             Form::Parts(kind) => {
+                *input.collections.entry(name.into()).or_default() += 1;
                 let (blocks, all) = scan_blocks(inside(value), |_| {});
                 complete &= all;
                 for block in blocks {
