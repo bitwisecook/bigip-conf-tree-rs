@@ -52,7 +52,7 @@ pub fn read_objects(source: &str, folder: &str, schema: &Schema) -> ReadObjects 
         let mut input = Input::new(kind, &name);
         match known {
             Some(known) if known.code.is_some() => input.code = Some(block.body.into()),
-            Some(known) => complete &= read_body(&mut input, known, &block.body, schema),
+            Some(known) => complete &= read_body(&mut input, known, &block.body, schema, folder),
             None => input.unread.push(block.body.into()),
         }
         inputs.push(input);
@@ -85,7 +85,13 @@ pub fn port_number(name: &str) -> String {
 }
 
 /// Fill in the fields that the schema describes, and keep the rest as text.
-fn read_body(input: &mut Input, known: &KindSchema, body: &str, schema: &Schema) -> bool {
+fn read_body(
+    input: &mut Input,
+    known: &KindSchema,
+    body: &str,
+    schema: &Schema,
+    folder: &str,
+) -> bool {
     let mut complete = true;
     for property in parse_property_occurrences(body) {
         let (key, value) = (property.key.as_str(), property.value.as_str());
@@ -101,14 +107,23 @@ fn read_body(input: &mut Input, known: &KindSchema, body: &str, schema: &Schema)
                 for block in blocks {
                     let header = unquote(&block.header).to_string();
                     let named_after = schema.get(kind).is_some_and(|k| k.named_after.is_some());
+                    // A part named after a link has a path. tmsh writes it
+                    // relative to its current folder, as it writes the object.
                     let header = if named_after {
+                        let header = if header.starts_with('/') || !header.contains('/') {
+                            header
+                        } else {
+                            format!("{}/{header}", folder.trim_end_matches('/'))
+                        };
                         port_number(&header)
                     } else {
                         header
                     };
                     let mut part = Input::new(kind.clone(), &header);
                     match schema.get(kind) {
-                        Some(known) => complete &= read_body(&mut part, known, &block.body, schema),
+                        Some(known) => {
+                            complete &= read_body(&mut part, known, &block.body, schema, folder);
+                        }
                         None => part.unread.push(block.body.into()),
                     }
                     input.parts.push(part);
@@ -223,7 +238,7 @@ mod tests {
     fn tmsh_names_relative_to_the_root_folder_are_full() {
         let text = "ltm pool Tenant/p {
     members {
-        /Tenant/192.0.2.10:pcsync-https {
+        Tenant/192.0.2.10:pcsync-https {
             address 192.0.2.10
             ratio 2
         }
