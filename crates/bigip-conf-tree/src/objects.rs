@@ -431,7 +431,7 @@ mod tests {
                 get("ltm node", "/Common/web2")
             ]
         );
-        assert_eq!(server.links("rules").unwrap().len(), 3);
+        assert_eq!(server.targets("rules").unwrap().len(), 3);
         let uses: Vec<_> = pool.used_by().map(|u| u.object.to_string()).collect();
         assert_eq!(
             uses,
@@ -446,7 +446,7 @@ mod tests {
         let broken = get("ltm virtual", "/Common/bad_vs");
         let errors = [
             broken.link("default-pool").unwrap_err(),
-            broken.links("rules").unwrap_err(),
+            broken.targets("rules").unwrap_err(),
         ];
         assert_eq!(
             errors.map(|e| e.to_string()),

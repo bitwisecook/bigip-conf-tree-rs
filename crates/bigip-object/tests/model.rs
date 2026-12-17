@@ -116,7 +116,7 @@ fn a_link_that_fails_says_why() {
     // BIG-IP supplies some monitors itself, so no configuration proves this.
     let pool = get(&view, "ltm pool", "/A/web");
     assert_eq!(pool.value("monitor"), Some(&Value::Integer(1)));
-    let error = pool.links("monitor").unwrap_err();
+    let error = pool.targets("monitor").unwrap_err();
     assert_eq!(
         (error.target.as_deref(), error.reason),
         (Some("/Common/built_in"), Reason::NotLoaded)
@@ -438,10 +438,168 @@ fn objects_can_be_added_and_linked() {
     let entry = draft.entry(server).unwrap();
     let parts = entry.link("default-pool").unwrap().parts();
     assert_eq!(parts[0].name().as_deref(), Some("/Common/web2:8080"));
-    assert!(entry.links("rules").unwrap().is_empty());
+    assert!(entry.targets("rules").unwrap().is_empty());
     draft.delete(&pool).unwrap();
     assert_eq!(
         messages(draft.check()),
         ["ltm pool /A/blue is in use by ltm virtual /A/checkout (default-pool)"]
+    );
+}
+
+#[test]
+fn the_indexes_give_kinds_folders_and_partitions_in_order() {
+    let view = view();
+    let names = |objects: Vec<Object<'_>>| -> Vec<String> {
+        objects.iter().map(ToString::to_string).collect()
+    };
+    let pools: Vec<_> = view.of_kind(&Kind::new("ltm pool")).collect();
+    assert_eq!(pools.len(), 4);
+    let monitors: Vec<_> = view.of_kind(&Kind::new("ltm monitor *")).collect();
+    assert_eq!(names(monitors), ["ltm monitor http /Common/checkout_http"]);
+    let in_b: Vec<_> = view.in_partition("B").collect();
+    assert_eq!(names(in_b), ["ltm pool /B/web"]);
+    // A member is in the folder of its pool, not of its name.
+    let in_a: Vec<_> = view.within("/A").collect();
+    assert!(
+        in_a.iter()
+            .any(|o| o.to_string() == "ltm pool /A/web members /Common/web1:80")
+    );
+    assert!(in_a.iter().all(|o| o.partition() == Some("A")));
+    let common: Vec<_> = view.within("/Common/").collect();
+    assert_eq!(common.len(), 3);
+}
+
+#[test]
+fn a_query_tests_kind_folder_fields_and_links() {
+    use bigip_object::{FieldTest, LinkTest, Query};
+    let view = view();
+    let with_pool = Query::new().kind("ltm virtual").link(
+        Some("default-pool"),
+        LinkTest::ToKind(Kind::new("ltm pool")),
+    );
+    let found = view.select(&with_pool);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found.get("checkout").unwrap().name(), Some("/A/checkout"));
+    assert_eq!(found.at(0), found.get("/A/checkout"));
+    let broken = Query::new()
+        .link(None, LinkTest::Missing)
+        .kind("ltm virtual");
+    assert_eq!(
+        view.select(&broken).at(0).unwrap().name(),
+        Some("/A/broken")
+    );
+    let unmonitored = Query::new()
+        .within("/A")
+        .kind("ltm pool")
+        .field("monitor", FieldTest::Unset);
+    let found: Vec<_> = view.select(&unmonitored).iter().map(Object::name).collect();
+    assert_eq!(found, [Some("/A/green"), Some("/A/spare")]);
+    let ratio = Query::new().field("ratio", FieldTest::Is(Value::Integer(2)));
+    assert_eq!(view.select(&ratio).len(), 1);
+    let to = Query::new().link(None, LinkTest::To(ObjectRef::new("ltm pool", "/A/web")));
+    assert_eq!(view.select(&to).at(0).unwrap().name(), Some("/A/checkout"));
+}
+
+#[test]
+fn a_name_relative_to_a_folder_compares_two_tenants() {
+    let a = ObjectRef::new("ltm pool", "/A/web");
+    let b = ObjectRef::new("ltm pool", "/B/web");
+    assert_eq!(a.relative_to("/A"), b.relative_to("/B/"));
+    assert_eq!(a.relative_to("/B"), None);
+}
+
+#[test]
+fn a_field_path_gives_the_state_of_a_value_or_a_link() {
+    use bigip_object::{FieldState, UnreadReason};
+    let view = view();
+    let server = get(&view, "ltm virtual", "/A/checkout");
+    assert_eq!(
+        server.field("default-pool"),
+        FieldState::explicit(Value::Text("/A/web".into()))
+    );
+    assert_eq!(
+        server.field("rules.0"),
+        FieldState::explicit(Value::Text("/A/route".into()))
+    );
+    assert_eq!(server.field("rules.1"), FieldState::Unset);
+    let pool = get(&view, "ltm pool", "/A/green");
+    assert_eq!(pool.field("description"), FieldState::Unset);
+    assert_eq!(
+        pool.field("colour"),
+        FieldState::Unread(UnreadReason::Unsupported)
+    );
+}
+
+#[test]
+fn follow_goes_through_links_and_parts_and_keeps_each_error() {
+    let view = view();
+    let server = get(&view, "ltm virtual", "/A/checkout");
+    let found = server.follow("default-pool.members.node");
+    // The members are in order of name.
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[1].as_ref().unwrap().name(), Some("/Common/web1"));
+    let error = found[0].as_ref().unwrap_err();
+    assert_eq!(error.reason, Reason::NotFound);
+    assert_eq!(error.target.as_deref(), Some("/Common/missing"));
+    let broken = get(&view, "ltm virtual", "/A/broken");
+    let found = broken.follow("default-pool.members");
+    assert_eq!(found[0].as_ref().unwrap_err().reason, Reason::NotFound);
+    let empty = get(&view, "ltm pool", "/A/green").follow("members");
+    assert_eq!(empty, []);
+    let unset = get(&view, "ltm pool", "/A/green").follow("monitor");
+    assert_eq!(unset[0].as_ref().unwrap_err().reason, Reason::NotConfigured);
+}
+
+#[test]
+fn links_list_every_link_with_its_field_and_state() {
+    let view = view();
+    let server = get(&view, "ltm virtual", "/A/checkout");
+    let fields: Vec<_> = server.links().iter().map(|link| link.field).collect();
+    assert_eq!(fields, ["default-pool", "rules"]);
+    let rules = server.links_at("rules");
+    assert_eq!(rules[0].target.as_ref().unwrap().name(), Some("/A/route"));
+    assert_eq!(rules[0].via, Via::Field);
+    let pool = get(&view, "ltm pool", "/A/web");
+    let users: Vec<_> = pool
+        .used_by_field("default-pool")
+        .map(Object::name)
+        .collect();
+    assert_eq!(users, [Some("/A/checkout")]);
+    assert_eq!(pool.used_by_field("rules").count(), 0);
+}
+
+#[test]
+fn a_walk_reaches_each_object_once_with_its_path_and_limit() {
+    use bigip_object::Direction;
+    let view = view();
+    let server = get(&view, "ltm virtual", "/A/checkout");
+    let all = |_: Object<'_>| true;
+    let reached = server.walk(Direction::Uses, &all, None);
+    let names: Vec<_> = reached.iter().map(|r| r.object.to_string()).collect();
+    assert!(
+        names.contains(&"ltm node /Common/web1".to_owned()),
+        "{names:?}"
+    );
+    let node = reached
+        .iter()
+        .find(|r| r.object.name() == Some("/Common/web1"))
+        .unwrap();
+    let path: Vec<_> = node.path.iter().map(|hop| hop.field).collect();
+    assert_eq!(path, [Some("default-pool"), None, Some("node")]);
+    let mut unique = names.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len());
+    let near = server.walk(Direction::Uses, &all, Some(1));
+    assert!(near.iter().all(|r| r.path.len() == 1));
+    let no_pools = |o: Object<'_>| o.kind() != &Kind::new("ltm pool");
+    let kept = server.walk(Direction::Uses, &no_pools, None);
+    assert!(kept.iter().all(|r| r.object.name() != Some("/Common/web1")));
+    let node = get(&view, "ltm node", "/Common/web1");
+    let users = node.walk(Direction::UsedBy, &all, None);
+    let names: Vec<_> = users.iter().map(|r| r.object.to_string()).collect();
+    assert!(
+        names.contains(&"ltm virtual /A/checkout".to_owned()),
+        "{names:?}"
     );
 }

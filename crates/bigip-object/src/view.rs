@@ -15,6 +15,10 @@ use crate::{
     name::{candidates, candidates_in_code, folder, split_port},
 };
 
+mod query;
+
+pub use query::{Collection, Direction, FieldTest, Hop, LinkTest, Linked, Query, Reached};
+
 /// How much was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Coverage {
@@ -106,6 +110,7 @@ struct Inner {
     index: HashMap<ObjectRef, NodeId>,
     parts: Vec<Vec<NodeId>>,
     users: Vec<Vec<NodeId>>,
+    indexes: query::Indexes,
 }
 
 impl View {
@@ -198,6 +203,7 @@ impl View {
             index: HashMap::with_capacity(nodes.len()),
             parts: vec![vec![]; nodes.len()],
             users: vec![vec![]; nodes.len()],
+            indexes: query::Indexes::default(),
             nodes,
         };
         for id in inner.ids() {
@@ -219,6 +225,7 @@ impl View {
                 }
             }
         }
+        inner.indexes = query::Indexes::new(&inner);
         Ok(Self(Arc::new(inner)))
     }
 
@@ -261,11 +268,6 @@ impl View {
     /// Every object, including parts, in order of kind and name.
     pub fn objects(&self) -> impl Iterator<Item = Object<'_>> {
         self.ids().into_iter().map(|id| Object { view: self, id })
-    }
-
-    /// Every object of a kind or family.
-    pub fn of_kind(&self, kind: &Kind) -> impl Iterator<Item = Object<'_>> {
-        self.objects().filter(move |object| object.kind().is(kind))
     }
 
     /// Start changing a copy. The view itself does not change.
@@ -434,7 +436,7 @@ impl<'v> Object<'v> {
     ///
     /// # Errors
     /// Fails if any one of them cannot be followed.
-    pub fn links(self, field: &str) -> Result<Vec<Self>, LinkError> {
+    pub fn targets(self, field: &str) -> Result<Vec<Self>, LinkError> {
         let found = follow(self.view, self.view, self.id, field)?;
         Ok(found.into_iter().map(|id| self.at(id)).collect())
     }

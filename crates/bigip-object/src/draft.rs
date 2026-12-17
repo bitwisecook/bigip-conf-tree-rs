@@ -799,7 +799,7 @@ impl<'d> Entry<'d> {
     ///
     /// # Errors
     /// Fails if any one of them cannot be followed.
-    pub fn links(self, field: &str) -> Result<Vec<Self>, LinkError> {
+    pub fn targets(self, field: &str) -> Result<Vec<Self>, LinkError> {
         let found = follow(self.draft, &self.draft.view, self.id, field)?;
         Ok(found.into_iter().map(|id| self.at(id)).collect())
     }

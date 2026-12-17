@@ -51,4 +51,7 @@ pub use observation::{Observation, Presence, Provenance};
 pub use schema::{Field, Form, KindSchema, Schema};
 pub use state::{FieldState, Origin, UnreadReason};
 pub use value::{Address, Endpoint, Prefix, Value, unescape};
-pub use view::{BuildError, Coverage, Handle, LinkError, Object, Reason, Shared, Use, View};
+pub use view::{
+    BuildError, Collection, Coverage, Direction, FieldTest, Handle, Hop, LinkError, LinkTest,
+    Linked, Object, Query, Reached, Reason, Shared, Use, View,
+};
