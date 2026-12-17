@@ -620,6 +620,19 @@ pub(crate) fn not_configured(object: ObjectRef, field: &str) -> LinkError {
     }
 }
 
+type SortKey<'i> = (
+    &'i Kind,
+    &'i Option<Box<str>>,
+    &'i Vec<Box<str>>,
+    &'i BTreeMap<Box<str>, Vec<Box<str>>>,
+    &'i BTreeMap<Box<str>, Box<str>>,
+);
+
+fn sort_key(input: &Input) -> SortKey<'_> {
+    let i = input;
+    (&i.kind, &i.name, &i.unread, &i.lists, &i.words)
+}
+
 /// Give every object a position, owners before their parts, sorted so that the
 /// reading order does not matter.
 fn flatten(
@@ -629,7 +642,7 @@ fn flatten(
     nodes: &mut Vec<Node>,
     read: &mut Vec<Input>,
 ) {
-    inputs.sort_by(|a, b| (&a.kind, &a.name, &a.unread).cmp(&(&b.kind, &b.name, &b.unread)));
+    inputs.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
     let mut inputs = inputs.into_iter().peekable();
     while let Some(mut input) = inputs.next() {
         let mut repeated = false;
@@ -637,10 +650,18 @@ fn flatten(
             let same = |other: &Input| (&other.kind, &other.name) == (&input.kind, &input.name);
             let mut more = vec![];
             while let Some(other) = inputs.next_if(same) {
-                more.extend(other.unread);
+                more.push(other);
                 repeated = true;
             }
-            input.unread.extend(more);
+            for other in more {
+                input.unread.extend(other.unread);
+                for (field, items) in other.lists {
+                    input.lists.entry(field).or_default().extend(items);
+                }
+                for (field, word) in other.words {
+                    input.lists.entry(field).or_default().push(word);
+                }
+            }
         }
         let id = NodeId::at(nodes.len());
         let parts = std::mem::take(&mut input.parts);

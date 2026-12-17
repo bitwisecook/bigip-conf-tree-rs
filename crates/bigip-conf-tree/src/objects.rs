@@ -5,9 +5,15 @@
 //!
 //! [`View`]: bigip_object::View
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, OnceLock},
+};
 
-use bigip_object::{CodeName, Field, Form, Input, Kind, KindSchema, Schema, Span, unescape};
+use bigip_object::{
+    BuildError, CodeName, Coverage, Field, Form, Input, Kind, KindSchema, Schema, Span, View,
+    unescape,
+};
 
 use crate::parser::{
     header::{ObjectTypeIndex, parse_generic_header},
@@ -67,11 +73,48 @@ pub fn read_objects(source: &str, folder: &str, schema: &Schema) -> ReadObjects 
                 input.code = Some(text.into());
             }
             Some(known) => complete &= read_body(&mut input, known, &block.body, schema, folder),
-            None => input.unread.push(block.body.into()),
+            None => {
+                for property in parse_property_occurrences(&block.body) {
+                    keep(&mut input, &property.key, &property.value);
+                }
+            }
         }
         inputs.push(input);
     }
     ReadObjects { inputs, complete }
+}
+
+/// Several configuration files of one device, read as one view.
+#[derive(Clone, Debug)]
+pub struct ReadView {
+    /// Every object of every file. The span of each names its file.
+    pub view: View,
+    /// Whether all of the text was understood. If not, the view proves
+    /// nothing from what is absent.
+    pub complete: bool,
+}
+
+/// Read configuration files, as `(file, text)`, into one view with the model
+/// schema of the catalogue.
+///
+/// # Errors
+/// Refuses two objects with the same kind and name in a described kind.
+pub fn read_view(authority: &str, files: &[(&str, &str)]) -> Result<ReadView, BuildError> {
+    let schema = crate::ltm::schema();
+    let mut inputs = vec![];
+    let mut complete = true;
+    for (file, text) in files {
+        let read = read_objects(text, "/Common", &schema).in_file(file);
+        complete &= read.complete;
+        inputs.extend(read.inputs);
+    }
+    let coverage = if complete {
+        Coverage::Everything
+    } else {
+        Coverage::Kinds(BTreeSet::new())
+    };
+    let view = View::build(authority, &schema, coverage, inputs)?;
+    Ok(ReadView { view, complete })
 }
 
 impl ReadObjects {
@@ -170,6 +213,13 @@ pub fn port_number(name: &str) -> String {
 }
 
 /// Fill in the fields that the schema describes, and keep the rest as text.
+/// Keep a property that the schema does not describe, with its native name,
+/// so a name in it links through that field.
+fn keep(input: &mut Input, key: &str, value: &str) {
+    let values = input.lists.entry(key.into()).or_default();
+    values.push(value.into());
+}
+
 fn read_body(
     input: &mut Input,
     known: &KindSchema,
@@ -181,7 +231,7 @@ fn read_body(
     for property in parse_property_occurrences(body) {
         let (key, value) = (property.key.as_str(), property.value.as_str());
         let Some((field, means)) = find(known, key) else {
-            input.unread.push(format!("{key} {value}").into());
+            keep(input, key, value);
             continue;
         };
         let name = field.name.as_ref();
@@ -500,6 +550,32 @@ mod tests {
                 ("pool", Via::Code, None),
             ]
         );
+    }
+
+    #[test]
+    fn files_make_one_view_and_undescribed_fields_keep_their_names() {
+        use bigip_object::Via;
+        let base = "ltm persistence cookie /Common/cookie {\n    method insert\n}\n";
+        let main = "ltm virtual /A/vs {\n    destination /A/10.0.0.1:80\n    persist {\n        /Common/cookie {\n            default yes\n        }\n    }\n}\n";
+        let read = read_view("lab", &[("base.conf", base), ("bigip.conf", main)]).unwrap();
+        assert!(read.complete);
+        let server = read.view.of_kind(&Kind::new("ltm virtual")).next().unwrap();
+        let links: Vec<_> = server
+            .links()
+            .into_iter()
+            .map(|link| (link.field, link.via, link.target.unwrap().to_string()))
+            .collect();
+        assert_eq!(
+            links,
+            [(
+                "persist",
+                Via::Text,
+                "ltm persistence cookie /Common/cookie".to_owned()
+            )]
+        );
+        let cookie = server.links()[0].target.clone().unwrap();
+        assert_eq!(cookie.span().unwrap().file.as_deref(), Some("base.conf"));
+        assert_eq!(server.span().unwrap().file.as_deref(), Some("bigip.conf"));
     }
 
     #[test]
