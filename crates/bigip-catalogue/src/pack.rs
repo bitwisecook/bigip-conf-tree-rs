@@ -215,13 +215,17 @@ fn read_kinds(
             let field_id = format!("{id}#{name}");
             let reviewed = (layer == Layer::Reviewed).to_string();
             add(Part::Model, "field", &field_id, "reviewed", &reviewed);
-            add(
-                Part::Model,
-                "field",
-                &field_id,
-                "order",
-                &format!("{order:05}"),
-            );
+            // A pack that adds a field to a kind of another pack gives its
+            // place with `order`.
+            if !field.contains_key("order") {
+                add(
+                    Part::Model,
+                    "field",
+                    &field_id,
+                    "order",
+                    &format!("{order:05}"),
+                );
+            }
             for (fact, value) in field {
                 let value = text(value)?;
                 if fact == "name" {

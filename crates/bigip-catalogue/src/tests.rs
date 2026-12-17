@@ -117,7 +117,11 @@ fn a_captured_field_joins_the_reviewed_field_with_its_rest_name() {
         let json = r#"{"https://clouddocs.f5.com/api/icontrol-rest/APIRef_tm_ltm_virtual.html":
             [["pool","string","","optional","read/write"],
              ["connectionLimit","integer","0","optional","read/write"],
-             ["generation","integer","","optional","read-only"]]}"#;
+             ["generation","integer","","optional","read"],
+             ["profiles (ltm/profile)","array_structure","","optional","read/write"],
+             ["/profiles/context","string","all","optional","read/write"],
+             ["metadata","array_structure","","optional","read/write"],
+             ["connectionLimit","integer","0","optional","read/write"]]}"#;
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         encoder.write_all(json.as_bytes()).unwrap();
         encoder.finish().unwrap()
@@ -148,6 +152,23 @@ fn a_captured_field_joins_the_reviewed_field_with_its_rest_name() {
         .find(|f| &*f.name == "generation")
         .unwrap();
     assert!(generation.device);
+    let profiles = server
+        .fields
+        .iter()
+        .find(|f| &*f.name == "profiles")
+        .unwrap();
+    assert_eq!(
+        (&*profiles.form, &*profiles.to[0]),
+        ("links", "ltm/profile")
+    );
+    assert!(!names.contains(&"/profiles/context"));
+    // A structure is a field, which the schema leaves out until the model reads it.
+    let metadata = server
+        .fields
+        .iter()
+        .find(|f| &*f.name == "metadata")
+        .unwrap();
+    assert_eq!(metadata.model_form(), None);
     // The schema of a reviewed kind has only its reviewed fields.
     let schema = catalogue.schema();
     assert!(
@@ -166,6 +187,8 @@ fn a_rest_route_with_items_is_a_kind_and_a_subcollection_is_a_part() {
         {"path": "/mgmt/tm/ltm/pool/{resource-id}"},
         {"path": "/mgmt/tm/ltm/pool/{resource-id}/members"},
         {"path": "/mgmt/tm/ltm/pool/{resource-id}/members/{member-id}"},
+        {"path": "/mgmt/tm/ltm/pool/members"},
+        {"path": "/mgmt/tm/ltm/pool/members/{member-id}"},
         {"path": "/mgmt/tm/ltm/pool/stats"}
     ]}"#;
     let catalogue = compile(&[input("routes.json", Form::RestRoutes, routes)]).unwrap();
@@ -175,6 +198,11 @@ fn a_rest_route_with_items_is_a_kind_and_a_subcollection_is_a_part() {
     );
     let members = catalogue.kind("ltm/pool/members").unwrap();
     assert_eq!(members.part_of.as_deref(), Some("ltm/pool"));
+    // The route with the parameters wins over the one that leaves them out.
+    assert_eq!(
+        members.rest.as_deref(),
+        Some("/mgmt/tm/ltm/pool/{resource-id}/members")
+    );
     let route = catalogue
         .records_of(Part::Rest, "route")
         .find(|r| &*r.id == "/mgmt/tm/ltm/pool")

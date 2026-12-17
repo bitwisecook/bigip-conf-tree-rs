@@ -395,6 +395,11 @@ fn rest_routes(facts: &mut Facts, input: &Input) -> Result<(), String> {
     let paths: std::collections::BTreeSet<&str> =
         routes.routes.iter().map(|r| r.path.as_str()).collect();
     let capture = Layer::Captured;
+    let name = &input.name;
+    // Each kind ID, with its route and its owner. A vendor page can give a
+    // subcollection without its parameters, such as
+    // `/mgmt/tm/ltm/virtual/profiles`: the route with the parameters wins.
+    let mut kinds: BTreeMap<String, (&str, String)> = BTreeMap::new();
     for route in &routes.routes {
         let mut methods: Vec<&str> = route
             .captures
@@ -404,21 +409,25 @@ fn rest_routes(facts: &mut Facts, input: &Input) -> Result<(), String> {
             .collect();
         methods.sort_unstable();
         methods.dedup();
-        let kinds: Vec<&str> = route.templates.iter().map(|t| t.kind.as_str()).collect();
-        let name = &input.name;
         facts.exists(Part::Rest, "route", &route.path, capture, name);
         if !methods.is_empty() {
+            let methods = methods.join(",");
             facts.add(
                 Part::Rest,
                 "route",
                 &route.path,
                 "methods",
-                &methods.join(","),
+                &methods,
                 capture,
                 name,
             );
         }
-        if let Some(kind) = kinds.iter().find(|k| !k.is_empty()) {
+        if let Some(kind) = route
+            .templates
+            .iter()
+            .map(|t| t.kind.as_str())
+            .find(|k| !k.is_empty())
+        {
             facts.add(
                 Part::Rest,
                 "route",
@@ -442,29 +451,29 @@ fn rest_routes(facts: &mut Facts, input: &Input) -> Result<(), String> {
             continue;
         }
         // A subcollection, such as the members of a pool, is a part.
-        let words: Vec<&str> = tail.split('/').collect();
         let mut id_words = Vec::new();
         let mut owner_words = Vec::new();
-        for word in &words {
+        for word in tail.split('/') {
             if word.starts_with('{') {
                 owner_words.clone_from(&id_words);
             } else {
-                id_words.push(*word);
+                id_words.push(word);
             }
         }
         let id = id_words.join("/");
-        facts.add(Part::Rest, "kind", &id, "route", &route.path, capture, name);
+        let parameters = |path: &str| path.matches('{').count();
+        let better = kinds
+            .get(&id)
+            .is_none_or(|(path, _)| parameters(path) < parameters(&route.path));
+        if better {
+            kinds.insert(id, (&route.path, owner_words.join("/")));
+        }
+    }
+    for (id, (path, owner)) in kinds {
+        facts.add(Part::Rest, "kind", &id, "route", path, capture, name);
         facts.exists(Part::Model, "kind", &id, capture, name);
-        if !owner_words.is_empty() {
-            facts.add(
-                Part::Model,
-                "kind",
-                &id,
-                "part-of",
-                &owner_words.join("/"),
-                capture,
-                name,
-            );
+        if !owner.is_empty() {
+            facts.add(Part::Model, "kind", &id, "part-of", &owner, capture, name);
         }
     }
     Ok(())
@@ -490,58 +499,50 @@ fn rest_properties(facts: &mut Facts, input: &Input) -> Result<(), String> {
             continue;
         };
         facts.add(Part::Model, "kind", &id, "reference", page, capture, name);
+        let mut seen = std::collections::BTreeSet::new();
         for (order, row) in rows.iter().enumerate() {
             let [rest, kind, default, required, access] = row.as_slice() else {
                 continue;
             };
+            // A row of `/parent/child` is a member of a structure. The
+            // structure is one field, which the model does not read yet.
+            if rest.starts_with('/') {
+                continue;
+            }
+            // `rules (ltm/rule)` is a list of links to that kind.
+            let (rest, to) = match rest.split_once(" (") {
+                Some((rest, to)) => (rest, to.strip_suffix(')')),
+                None => (rest.as_str(), None),
+            };
+            if !seen.insert(rest) {
+                continue;
+            }
             let field = format!("{id}#{}", kebab(rest));
-            let form = match kind.as_str() {
-                "integer" => "integer",
-                "boolean" => "flag",
+            let form = match (kind.as_str(), to) {
+                (_, Some(_)) => "links",
+                ("integer" | "uint64", _) => "integer",
+                ("boolean", _) => "flag",
+                ("array_structure", _) => "structure",
                 _ => "text",
             };
-            facts.add(Part::Model, "field", &field, "form", form, capture, name);
-            facts.add(
-                Part::Model,
-                "field",
-                &field,
-                "order",
-                &format!("{:05}", 1000 + order),
-                capture,
-                name,
-            );
+            let mut fact = |fact: &str, value: &str| {
+                facts.add(Part::Model, "field", &field, fact, value, capture, name);
+            };
+            fact("form", form);
+            fact("order", &format!("{:05}", 1000 + order));
+            if let Some(to) = to {
+                fact("to", to);
+            }
             if !default.is_empty() {
-                facts.add(
-                    Part::Model,
-                    "field",
-                    &field,
-                    "default",
-                    default,
-                    capture,
-                    name,
-                );
+                fact("default", default);
             }
             if required == "required" {
-                facts.add(
-                    Part::Model,
-                    "field",
-                    &field,
-                    "required",
-                    "true",
-                    capture,
-                    name,
-                );
+                fact("required", "true");
             }
-            if access == "read-only" {
-                facts.add(
-                    Part::Model,
-                    "field",
-                    &field,
-                    "device",
-                    "true",
-                    capture,
-                    name,
-                );
+            match access.as_str() {
+                "read" => fact("device", "true"),
+                "write" => fact("write-only", "true"),
+                _ => {}
             }
             facts.add(Part::Rest, "field", &field, "name", rest, capture, name);
         }
@@ -595,7 +596,7 @@ fn field_summaries(facts: &mut Facts, input: &Input) -> Result<(), String> {
 }
 
 /// A captured field that a reviewed field names by its REST name is the same
-/// field: its captured facts move to the reviewed ID.
+/// field: its facts, such as a summary, move to the reviewed ID.
 fn join_captured_fields(facts: &mut Facts) {
     let mut renames: BTreeMap<String, String> = BTreeMap::new();
     let reviewed_rest: Vec<(String, String)> = facts
@@ -630,7 +631,6 @@ fn join_captured_fields(facts: &mut Facts) {
     }
     for fact in &mut facts.0 {
         if fact.record == "field"
-            && fact.layer == Layer::Captured
             && let Some(reviewed) = renames.get(&fact.id)
         {
             fact.id.clone_from(reviewed);
