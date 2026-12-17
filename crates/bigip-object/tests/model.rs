@@ -733,3 +733,29 @@ fn text_links_name_their_field_and_objects_keep_their_span() {
     let policy = get(&view, "ltm policy", "/A/paths");
     assert_eq!(policy.links()[0].field, "other");
 }
+
+#[test]
+fn an_owner_comes_after_what_its_parts_link_to() {
+    use bigip_object::order;
+    // The owner kind sorts before the kind that its parts use.
+    let schema = Schema::new([
+        KindSchema::new("a group")
+            .field(Field::new("items", Form::Parts(Kind::new("a group items")))),
+        KindSchema::new("a group items").field(Field::new("thing", Form::link("b thing"))),
+        KindSchema::new("b thing"),
+    ]);
+    let view = View::build(
+        "lab",
+        &schema,
+        Coverage::Everything,
+        vec![
+            Input::new("a group", "/A/g")
+                .part(Input::new("a group items", "one").word("thing", "/A/t")),
+            Input::new("b thing", "/A/t"),
+        ],
+    )
+    .unwrap();
+    let ranks = order::objects(&view).ranks();
+    let rank = |kind: &str, name: &str| ranks[&get(&view, kind, name).id()];
+    assert!(rank("b thing", "/A/t") < rank("a group", "/A/g"));
+}

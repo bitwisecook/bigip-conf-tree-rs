@@ -37,8 +37,9 @@ impl Order {
 }
 
 /// What an object needs first: its owner, the object that gives the start of
-/// its name, and each object that it links to.
-fn needs(graph: &impl Graph, id: NodeId) -> Vec<NodeId> {
+/// its name, each object that it links to, and each object outside it that its
+/// parts link to. An owner is written with its parts, so it needs what they use.
+fn needs(graph: &impl Graph, id: NodeId, parts: &BTreeMap<NodeId, Vec<NodeId>>) -> Vec<NodeId> {
     let Some(node) = graph.node(id) else {
         return vec![];
     };
@@ -46,11 +47,23 @@ fn needs(graph: &impl Graph, id: NodeId) -> Vec<NodeId> {
     if let Name::WithPort { object, .. } = &node.name {
         needs.push(*object);
     }
-    for link in &node.links {
-        if let Target::Object(target) = link.target
-            && graph.node(target).is_some()
-        {
-            needs.push(target);
+    let mut inside = vec![id];
+    let mut at = 0;
+    while let Some(&each) = inside.get(at) {
+        at += 1;
+        inside.extend(parts.get(&each).into_iter().flatten());
+    }
+    for &each in &inside {
+        let Some(each) = graph.node(each) else {
+            continue;
+        };
+        for link in &each.links {
+            if let Target::Object(target) = link.target
+                && graph.node(target).is_some()
+                && !inside.contains(&target)
+            {
+                needs.push(target);
+            }
         }
     }
     needs.sort_unstable();
@@ -63,8 +76,16 @@ fn needs(graph: &impl Graph, id: NodeId) -> Vec<NodeId> {
 #[must_use]
 pub fn objects(graph: &impl Graph) -> Order {
     let ids = graph.ids();
-    let edges: BTreeMap<NodeId, Vec<NodeId>> =
-        ids.iter().map(|&id| (id, needs(graph, id))).collect();
+    let mut parts: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    for &id in &ids {
+        if let Some(parent) = graph.node(id).and_then(|node| node.parent) {
+            parts.entry(parent).or_default().push(id);
+        }
+    }
+    let edges: BTreeMap<NodeId, Vec<NodeId>> = ids
+        .iter()
+        .map(|&id| (id, needs(graph, id, &parts)))
+        .collect();
     let groups = components(&ids, |id| edges.get(&id).map_or(&[][..], Vec::as_slice));
     let mut order = Order::default();
     for group in groups {
