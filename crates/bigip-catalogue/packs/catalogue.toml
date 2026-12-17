@@ -9,6 +9,10 @@ path = "gtm.toml"
 form = "pack"
 
 [[input]]
+path = "cli.toml"
+form = "pack"
+
+[[input]]
 path = "tmsh-v17-topics.tsv"
 form = "tmsh-topics"
 origin = "Public topic titles and links from the F5 Sphinx inventory of the tmsh reference, v17"

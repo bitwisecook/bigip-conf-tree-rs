@@ -69,7 +69,7 @@ pub fn read_objects(source: &str, folder: &str, schema: &Schema) -> ReadObjects 
                         input.words.insert(word.into(), plain(value).into());
                     }
                 }
-                input.code_names = Some(code_names(&module, text));
+                input.code_names = irules(&module).then(|| code_names(&module, text));
                 input.code = Some(text.into());
             }
             Some(known) => complete &= read_body(&mut input, known, &block.body, schema, folder),
@@ -165,10 +165,16 @@ pub fn analyse_code(inputs: &mut [Input]) {
                 .next()
                 .unwrap_or("ltm")
                 .to_owned();
-            input.code_names = Some(code_names(&module, code));
+            input.code_names = irules(&module).then(|| code_names(&module, code));
         }
         analyse_code(&mut input.parts);
     }
+}
+
+/// Only the code of iRules has an analyser. The view searches other code, such
+/// as a tmsh script, for the names in its text.
+fn irules(module: &str) -> bool {
+    matches!(module, "ltm" | "gtm")
 }
 
 /// The model kinds of the kinds that the analyser gives for a name.
@@ -555,6 +561,30 @@ mod tests {
                 ("pool", Via::Code, None),
             ]
         );
+    }
+
+    #[test]
+    fn a_script_names_what_its_code_uses() {
+        use bigip_object::Via;
+        let mut script = KindSchema::new("cli script");
+        script.code = Some("apiAnonymous".into());
+        let schema = Schema::new([script, KindSchema::new("ltm pool")]);
+        let text = "ltm pool /Common/used { }\ncli script /Common/drain {\nproc script::run {} { tmsh::modify ltm pool /Common/used }\n}\n";
+        let read = read_objects(text, "/Common", &schema);
+        let script = read
+            .inputs
+            .iter()
+            .find(|i| i.kind == Kind::new("cli script"));
+        // Only iRules have an analyser, so the view searches the text.
+        assert_eq!(script.unwrap().code_names, None);
+        let view = View::build("lab", &schema, Coverage::Everything, read.inputs).unwrap();
+        let script = view.of_kind(&Kind::new("cli script")).next().unwrap();
+        let links: Vec<_> = script
+            .links()
+            .into_iter()
+            .map(|link| (link.via, link.target.unwrap().to_string()))
+            .collect();
+        assert_eq!(links, [(Via::Text, "ltm pool /Common/used".to_owned())]);
     }
 
     #[test]

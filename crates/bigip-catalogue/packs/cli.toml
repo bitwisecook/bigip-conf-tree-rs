@@ -1,0 +1,25 @@
+# Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
+# SPDX-License-Identifier: MIT
+#
+# The reviewed layer of the model, tmsh and REST parts for tmsh scripts. The
+# facts come from the public tmsh and iControl REST references: the body of a
+# script is Tcl code, as the body of an iRule is.
+
+[source]
+name = "cli"
+origin = "Reviewed by hand from the public tmsh and iControl REST references"
+scope = "public"
+layer = "reviewed"
+
+[[kind]]
+id = "cli/script"
+display = "tmsh script"
+tmsh = "cli script"
+rest = "/mgmt/tm/cli/script"
+tm = "tm:cli:script:scriptstate"
+
+[[kind.field]]
+name = "definition"
+form = "code"
+rest = "apiAnonymous"
+display = "Definition"

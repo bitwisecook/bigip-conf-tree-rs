@@ -48,9 +48,12 @@ fn the_package_inputs_give_the_reviewed_kinds_and_every_tmsh_topic() {
     // A GTM iRule has code, as an LTM iRule has.
     let rule = schema.get(&Kind::new("gtm rule")).unwrap();
     assert_eq!(rule.code.as_deref(), Some("apiAnonymous"));
+    // The body of a tmsh script is code too.
+    let script = schema.get(&Kind::new("cli script")).unwrap();
+    assert_eq!(script.code.as_deref(), Some("apiAnonymous"));
     // Every input has a record of its origin and scope.
     let sources = catalogue.sources();
-    assert_eq!(sources.len(), 3);
+    assert_eq!(sources.len(), 4);
     assert!(
         sources
             .iter()
