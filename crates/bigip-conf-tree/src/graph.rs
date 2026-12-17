@@ -771,13 +771,7 @@ pub(crate) fn pilot_references(
         return Some(refs);
     }
 
-    // `ListSpec(FirewallRuleSpec)` — keyed-block; each rule body references its
-    // source/destination port-lists + address-lists and any nested rule-list.
-    if (module, object_type, property) == ("security", "firewall rule-list", "rules") {
-        let refs = parse_keyed_block_entries(raw)
-            .into_iter()
-            .flat_map(|(_name, body)| firewall_rule_refs(&body))
-            .collect();
+    if let Some(refs) = firewall_references(module, object_type, property, raw) {
         return Some(refs);
     }
 
@@ -953,6 +947,120 @@ fn firewall_rule_refs(body: &str) -> Vec<(String, String)> {
             "security firewall rule-list".to_owned(),
             rule_list.to_owned(),
         ));
+    }
+    out
+}
+
+/// References of the firewall and NAT properties: the policies of each
+/// context, and the lists, rule lists and translations of each rule. `None`
+/// when the property is not one of them.
+fn firewall_references(
+    module: &str,
+    object_type: &str,
+    property: &str,
+    raw: &str,
+) -> Option<Vec<(String, String)>> {
+    // A property that names one object: the firewall policies of each context
+    // and the NAT policy of a route domain. `none` names nothing.
+    if let Some(single_kind) = match (module, object_type, property) {
+        ("ltm", "virtual", "fw-enforced-policy" | "fw-staged-policy")
+        | ("net", "self" | "route-domain", "fw-enforced-policy" | "fw-staged-policy")
+        | ("security", "firewall global-rules", "enforced-policy" | "staged-policy") => {
+            Some("security firewall policy")
+        }
+        ("net", "route-domain", "security-nat-policy") => Some("security nat policy"),
+        _ => None,
+    } {
+        return Some(
+            single_reference(raw)
+                .map(|path| (single_kind.to_owned(), path))
+                .into_iter()
+                .collect(),
+        );
+    }
+
+    // The NAT policy of a virtual server is a block: `{ policy NAME ... }`.
+    if (module, object_type, property) == ("ltm", "virtual", "security-nat-policy") {
+        let tokens: Vec<&str> = raw.split_whitespace().collect();
+        return Some(
+            tokens
+                .windows(2)
+                .filter(|pair| pair[0] == "policy")
+                .filter_map(|pair| single_reference(pair[1]))
+                .map(|path| ("security nat policy".to_owned(), path))
+                .collect(),
+        );
+    }
+
+    // `ListSpec(FirewallRuleSpec)` — keyed-block; each rule body references its
+    // source/destination port-lists + address-lists and any nested rule-list.
+    // Policies, rule lists, the global rules and the management port rules
+    // share this rule shape.
+    if module == "security"
+        && property == "rules"
+        && matches!(
+            object_type,
+            "firewall rule-list"
+                | "firewall policy"
+                | "firewall global-rules"
+                | "firewall management-ip-rules"
+        )
+    {
+        let refs = parse_keyed_block_entries(raw)
+            .into_iter()
+            .flat_map(|(_name, body)| firewall_rule_refs(&body))
+            .collect();
+        return Some(refs);
+    }
+
+    // NAT rules have the same match criteria, and link to their translations.
+    if (module, object_type, property) == ("security", "nat policy", "rules") {
+        let refs = parse_keyed_block_entries(raw)
+            .into_iter()
+            .flat_map(|(_name, body)| {
+                let mut refs = firewall_rule_refs(&body);
+                refs.extend(nat_translation_refs(&body));
+                refs
+            })
+            .collect();
+        return Some(refs);
+    }
+    None
+}
+
+/// The one object name in `raw`, or `None` for an empty value or `none`.
+fn single_reference(raw: &str) -> Option<String> {
+    let name = clean_reference_name(raw.trim()).trim();
+    (!name.is_empty() && !name.eq_ignore_ascii_case("none")).then(|| name.to_owned())
+}
+
+/// `(kind, path)` refs of the `translation { source X destination Y }` block of
+/// one NAT rule body. `automap` and `none` name no object.
+fn nat_translation_refs(body: &str) -> Vec<(String, String)> {
+    let tokens: Vec<&str> = body.split_whitespace().collect();
+    let Some(start) = tokens
+        .windows(2)
+        .position(|pair| pair == ["translation", "{"])
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut idx = start + 2;
+    while idx + 1 < tokens.len() && tokens[idx] != "}" {
+        let kind = match tokens[idx] {
+            "source" => Some("security nat source-translation"),
+            "destination" => Some("security nat destination-translation"),
+            _ => None,
+        };
+        if let Some(kind) = kind
+            && tokens[idx + 1] != "automap"
+            && let Some(path) = single_reference(tokens[idx + 1])
+        {
+            out.push((kind.to_owned(), path));
+            idx += 2;
+            continue;
+        }
+        idx += 1;
     }
     out
 }
@@ -1299,6 +1407,101 @@ fn to_json(nodes: &[&ObjectNode], edges: &[&ObjectEdge], kept: &HashSet<&str>) -
 mod tests {
     use super::{GraphContext, build_bigip_object_graph};
     use crate::parser::driver::parse_bigip_conf;
+
+    /// Firewall and NAT rules link to their lists, rule lists and translations,
+    /// and each context links to its policies. The device refuses to delete
+    /// each of these targets while the link exists (lab, 21.1.0.4).
+    #[test]
+    fn firewall_rules_and_contexts_link_to_what_they_use() {
+        let src = concat!(
+            "security firewall address-list /T/inner {\n    addresses {\n        192.0.2.0/24 { }\n    }\n}\n",
+            "security firewall address-list /T/outer {\n    address-lists {\n        /T/inner { }\n    }\n}\n",
+            "security firewall port-list /T/web {\n    ports {\n        443 { }\n    }\n}\n",
+            "security firewall rule-list /T/base {\n    rules {\n        a {\n            action accept\n",
+            "            destination {\n                port-lists {\n                    /T/web\n                }\n            }\n        }\n    }\n}\n",
+            "security firewall policy /T/edge {\n    rules {\n        r1 {\n            action accept\n            ip-protocol tcp\n",
+            "            source {\n                address-lists {\n                    /T/outer\n                }\n            }\n",
+            "            destination {\n                port-lists {\n                    /T/web\n                }\n            }\n            rule-list none\n        }\n",
+            "        r2 {\n            rule-list /T/base\n        }\n    }\n}\n",
+            "security firewall policy /T/trial {\n    rules {\n        s1 {\n            action drop\n            ip-protocol any\n        }\n    }\n}\n",
+            "security firewall global-rules {\n    enforced-policy /T/edge\n    staged-policy none\n}\n",
+            "security firewall management-ip-rules {\n    rules {\n        m1 {\n            action accept\n",
+            "            source {\n                address-lists {\n                    /T/inner\n                }\n            }\n        }\n    }\n}\n",
+            "security nat source-translation /T/snat {\n    type dynamic-pat\n}\n",
+            "security nat destination-translation /T/dnat {\n    type static-pat\n}\n",
+            "security nat policy /T/nat {\n    rules {\n        n1 {\n",
+            "            source {\n                address-lists {\n                    /T/inner\n                }\n            }\n",
+            "            translation {\n                destination /T/dnat\n                source /T/snat\n            }\n        }\n",
+            "        n2 {\n            translation {\n                source automap\n            }\n        }\n    }\n}\n",
+            "net route-domain /T/rd5 {\n    id 5\n    fw-enforced-policy /T/edge\n    security-nat-policy /T/nat\n}\n",
+            "net self /T/s1 {\n    address 10.0.0.1/24\n    fw-staged-policy /T/trial\n}\n",
+            "ltm virtual /T/v1 {\n    destination /T/198.51.100.30:443\n    fw-enforced-policy /T/edge\n",
+            "    fw-staged-policy /T/trial\n    security-nat-policy {\n        policy /T/nat\n    }\n}\n",
+        );
+        let cfg = parse_bigip_conf(src, "T");
+        let ctx = GraphContext::new();
+        let uri = "file:///afm.conf".to_string();
+        let graph = build_bigip_object_graph(
+            &[(uri.clone(), src.to_string())],
+            &[(uri.clone(), &cfg)],
+            &ctx,
+        );
+        let nodes = &graph.nodes_by_uri[0].1;
+        let id = |object_type: &str, identifier: &str| {
+            nodes
+                .iter()
+                .find(|n| n.object_type == object_type && n.identifier == identifier)
+                .unwrap_or_else(|| panic!("missing {object_type} {identifier}"))
+                .node_id
+                .clone()
+        };
+        let edges: Vec<(String, String)> = graph
+            .edges
+            .iter()
+            .map(|e| (e.source_id.clone(), e.target_id.clone()))
+            .collect();
+        let linked = |from: (&str, &str), to: (&str, &str)| {
+            edges.contains(&(id(from.0, from.1), id(to.0, to.1)))
+        };
+        let policy = ("firewall policy", "/T/edge");
+        let trial = ("firewall policy", "/T/trial");
+        let nat = ("nat policy", "/T/nat");
+        let expected = [
+            (
+                ("firewall address-list", "/T/outer"),
+                ("firewall address-list", "/T/inner"),
+            ),
+            (
+                ("firewall rule-list", "/T/base"),
+                ("firewall port-list", "/T/web"),
+            ),
+            (policy, ("firewall address-list", "/T/outer")),
+            (policy, ("firewall port-list", "/T/web")),
+            (policy, ("firewall rule-list", "/T/base")),
+            (("firewall global-rules", ""), policy),
+            (
+                ("firewall management-ip-rules", ""),
+                ("firewall address-list", "/T/inner"),
+            ),
+            (nat, ("firewall address-list", "/T/inner")),
+            (nat, ("nat source-translation", "/T/snat")),
+            (nat, ("nat destination-translation", "/T/dnat")),
+            (("route-domain", "/T/rd5"), policy),
+            (("route-domain", "/T/rd5"), nat),
+            (("self", "/T/s1"), trial),
+            (("virtual", "/T/v1"), policy),
+            (("virtual", "/T/v1"), trial),
+            (("virtual", "/T/v1"), nat),
+        ];
+        let missing: Vec<_> = expected
+            .iter()
+            .filter(|(from, to)| !linked(*from, *to))
+            .collect();
+        assert!(missing.is_empty(), "missing edges: {missing:?}");
+        // `none` and `automap` name nothing, so the trial policy has no users
+        // through the global rules and n2 links to no translation.
+        assert!(!linked(("firewall global-rules", ""), trial));
+    }
 
     #[test]
     fn build_bigip_object_graph_links_virtual_to_its_references() {
