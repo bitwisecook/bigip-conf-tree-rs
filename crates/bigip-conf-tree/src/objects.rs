@@ -51,7 +51,15 @@ pub fn read_objects(source: &str, folder: &str, schema: &Schema) -> ReadObjects 
         };
         let mut input = Input::new(kind, &name);
         match known {
-            Some(known) if known.code.is_some() => input.code = Some(code(&block.body).into()),
+            Some(known) if known.code.is_some() => {
+                let (properties, text) = code(&block.body);
+                for (word, value) in properties {
+                    if word != "partition" {
+                        input.words.insert(word.into(), plain(value).into());
+                    }
+                }
+                input.code = Some(text.into());
+            }
             Some(known) => complete &= read_body(&mut input, known, &block.body, schema, folder),
             None => input.unread.push(block.body.into()),
         }
@@ -165,11 +173,36 @@ fn read_body(
     complete
 }
 
-/// Code without the line breaks that the braces of the text form add, as
-/// REST gives it.
-fn code(body: &str) -> &str {
-    let body = body.strip_prefix('\n').unwrap_or(body);
-    body.strip_suffix('\n').unwrap_or(body)
+/// The properties that tmsh writes before the code of a code stanza, each on
+/// a line with four spaces before it, as `list ltm rule … all-properties`
+/// does. A saved configuration has none of them.
+const CODE_PROPERTIES: [&str; 7] = [
+    "app-service",
+    "partition",
+    "description",
+    "ignore-verification",
+    "verification-status",
+    "definition-signature",
+    "signing-key",
+];
+
+/// The properties before the code, and the code without the line breaks that
+/// the braces of the text form add, as REST gives it.
+fn code(body: &str) -> (Vec<(&str, &str)>, &str) {
+    let mut body = body.strip_prefix('\n').unwrap_or(body);
+    let mut properties = Vec::new();
+    while let Some((line, rest)) = body.split_once('\n') {
+        let property = line
+            .strip_prefix("    ")
+            .and_then(|line| line.split_once(' '))
+            .filter(|(word, value)| CODE_PROPERTIES.contains(word) && !value.contains('{'));
+        let Some(property) = property else {
+            break;
+        };
+        properties.push(property);
+        body = rest;
+    }
+    (properties, body.strip_suffix('\n').unwrap_or(body))
 }
 
 /// The full path of a link that tmsh wrote relative to `folder`. `none`
@@ -320,6 +353,24 @@ mod tests {
         );
         // A default is not a word: the model gives it.
         assert!(!server.words.contains_key("enabled"));
+    }
+
+    #[test]
+    fn the_properties_before_the_code_of_a_rule_are_words() {
+        // As `list ltm rule … all-properties` writes it, after `cd /`.
+        let text = "ltm rule P/r {\n    app-service none\n    partition P\nwhen HTTP_REQUEST {\n    set x 1\n}\n}\n";
+        let read = read_objects(text, "/", &schema());
+        let rule = &read.inputs[0];
+        assert_eq!(
+            rule.code.as_deref(),
+            Some("when HTTP_REQUEST {\n    set x 1\n}")
+        );
+        assert_eq!(rule.words["app-service"].as_ref(), "none");
+        assert!(!rule.words.contains_key("partition"));
+        // Code with four spaces before its first line keeps it.
+        let text = "ltm rule P/s {\n    set x 1\n}\n";
+        let read = read_objects(text, "/", &schema());
+        assert_eq!(read.inputs[0].code.as_deref(), Some("    set x 1"));
     }
 
     #[test]
