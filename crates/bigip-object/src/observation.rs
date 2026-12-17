@@ -1,0 +1,111 @@
+// Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
+// SPDX-License-Identifier: MIT
+
+//! The canonical record of one object, whatever source read it.
+
+use std::collections::BTreeMap;
+
+use crate::{FieldState, ObjectRef, UnreadReason};
+
+/// One object as a source proved it: its key, its presence, the state of each
+/// field and of each part, and where the facts came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Observation {
+    /// The authority, such as `east-a`.
+    pub authority: Box<str>,
+    /// The key.
+    pub key: ObjectRef,
+    /// Whether the object exists.
+    pub presence: Presence,
+    /// Each field by its catalogue name.
+    pub fields: BTreeMap<Box<str>, FieldState>,
+    /// Each part by its key, such as each member of a pool by full name.
+    pub parts: BTreeMap<Box<str>, Observation>,
+    /// Where the facts came from.
+    pub provenance: Provenance,
+}
+
+/// Whether an object exists. Absence needs proof.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Presence {
+    /// It exists.
+    Present,
+    /// A read that covers its scope did not find it.
+    Absent,
+    /// No source can tell.
+    Unknown(UnreadReason),
+}
+
+/// Where a set of facts came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Provenance {
+    /// The source, such as `rest`, `tmsh`, `archive` or a source of the customer.
+    pub source: Box<str>,
+    /// The revision of the object, such as its generation, if the source gives
+    /// one. A write qualifies only with a revision.
+    pub revision: Option<u64>,
+    /// True when the read covered every part, so an absent part is proved.
+    pub complete: bool,
+}
+
+impl Observation {
+    /// A present object with no fields yet.
+    #[must_use]
+    pub fn present(authority: &str, key: ObjectRef, provenance: Provenance) -> Self {
+        Self {
+            authority: authority.into(),
+            key,
+            presence: Presence::Present,
+            fields: BTreeMap::new(),
+            parts: BTreeMap::new(),
+            provenance,
+        }
+    }
+
+    /// The state of a field, `Unread` when the source did not give it.
+    #[must_use]
+    pub fn field(&self, name: &str) -> FieldState {
+        self.fields
+            .get(name)
+            .cloned()
+            .unwrap_or(FieldState::Unread(UnreadReason::NotRequested))
+    }
+
+    /// True when both give the same facts. Provenance does not count, so a
+    /// view from an archive and one from REST compare equal for equal data.
+    #[must_use]
+    pub fn same_facts(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.presence == other.presence
+            && self.fields.len() == other.fields.len()
+            && self
+                .fields
+                .iter()
+                .all(|(name, state)| other.fields.get(name).is_some_and(|o| o.same_value(state)))
+            && self.parts.len() == other.parts.len()
+            && self
+                .parts
+                .iter()
+                .all(|(name, part)| other.parts.get(name).is_some_and(|o| o.same_facts(part)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provenance_and_origin_do_not_count() {
+        let key = ObjectRef::new("ltm/pool", "/P/checkout");
+        let rest = Provenance { source: "rest".into(), revision: Some(4), complete: true };
+        let archive = Provenance { source: "archive".into(), revision: None, complete: true };
+        let mut a = Observation::present("east-a", key.clone(), rest);
+        let mut b = Observation::present("east-a", key, archive);
+        a.fields.insert("ratio".into(), FieldState::explicit(1));
+        b.fields.insert("ratio".into(), FieldState::default_value(1, "ltm-1"));
+        assert!(a.same_facts(&b));
+        b.fields.insert("ratio".into(), FieldState::explicit(2));
+        assert!(!a.same_facts(&b));
+        assert!(!a.field("monitor").is_read());
+    }
+}

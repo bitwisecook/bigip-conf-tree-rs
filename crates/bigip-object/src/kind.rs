@@ -26,6 +26,12 @@ impl Kind {
         &self.0
     }
 
+    /// The catalogue form, such as `ltm/pool`.
+    #[must_use]
+    pub fn path(&self) -> String {
+        self.0.replace(' ', "/")
+    }
+
     /// Whether this kind belongs to `family`, which may end in `*` as in
     /// `ltm monitor *`.
     #[must_use]
