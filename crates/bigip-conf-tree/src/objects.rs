@@ -27,7 +27,8 @@ pub struct ReadObjects {
 /// Read every object in configuration text.
 ///
 /// `folder` gives the full name of a described object whose header has a short
-/// one, as older versions wrote.
+/// one, as older versions wrote. tmsh also writes a short name relative to its
+/// current folder: after `cd /`, it writes `Tenant/pool` for `/Tenant/pool`.
 #[must_use]
 pub fn read_objects(source: &str, folder: &str, schema: &Schema) -> ReadObjects {
     static TYPES: OnceLock<ObjectTypeIndex> = OnceLock::new();
@@ -44,7 +45,7 @@ pub fn read_objects(source: &str, folder: &str, schema: &Schema) -> ReadObjects 
         let known = schema.get(&kind);
         let short = known.is_some() && !name.is_empty() && !name.starts_with('/');
         let name = if short {
-            format!("{folder}/{name}")
+            format!("{}/{name}", folder.trim_end_matches('/'))
         } else {
             name
         };
@@ -57,6 +58,30 @@ pub fn read_objects(source: &str, folder: &str, schema: &Schema) -> ReadObjects 
         inputs.push(input);
     }
     ReadObjects { inputs, complete }
+}
+
+/// The name of an object named after a link and a port, with the port as a
+/// number. Configuration text and tmsh write a well-known port as the name of
+/// its service, such as `192.0.2.10:https`; REST writes `192.0.2.10:443`. An
+/// IPv6 address has colons, so its port follows the last dot.
+#[must_use]
+pub fn port_number(name: &str) -> String {
+    let last = name.rsplit('/').next().unwrap_or(name);
+    let separator = if last.matches(':').count() > 1 {
+        '.'
+    } else {
+        ':'
+    };
+    let Some((target, port)) = name.rsplit_once(separator) else {
+        return name.to_owned();
+    };
+    if port.is_empty() || port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return name.to_owned();
+    }
+    match crate::model::port_names::name_to_port(&port.to_ascii_lowercase()) {
+        Some(number) => format!("{target}{separator}{number}"),
+        None => name.to_owned(),
+    }
 }
 
 /// Fill in the fields that the schema describes, and keep the rest as text.
@@ -74,7 +99,14 @@ fn read_body(input: &mut Input, known: &KindSchema, body: &str, schema: &Schema)
                 let (blocks, all) = scan_blocks(inside(value), |_| {});
                 complete &= all;
                 for block in blocks {
-                    let mut part = Input::new(kind.clone(), unquote(&block.header));
+                    let header = unquote(&block.header).to_string();
+                    let named_after = schema.get(kind).is_some_and(|k| k.named_after.is_some());
+                    let header = if named_after {
+                        port_number(&header)
+                    } else {
+                        header
+                    };
+                    let mut part = Input::new(kind.clone(), &header);
                     match schema.get(kind) {
                         Some(known) => complete &= read_body(&mut part, known, &block.body, schema),
                         None => part.unread.push(block.body.into()),
@@ -166,6 +198,50 @@ mod tests {
         let read = read_objects(source, "/Common", &schema());
         assert!(read.complete);
         View::build("text", &schema(), Coverage::Everything, read.inputs).unwrap()
+    }
+
+    #[test]
+    fn a_service_name_in_a_part_name_becomes_its_port() {
+        assert_eq!(
+            port_number("/T/192.0.2.10:pcsync-https"),
+            "/T/192.0.2.10:8443"
+        );
+        assert_eq!(port_number("/T/web1:HTTP"), "/T/web1:80");
+        assert_eq!(port_number("/T/192.0.2.10:any"), "/T/192.0.2.10:0");
+        assert_eq!(port_number("/T/192.0.2.10:8443"), "/T/192.0.2.10:8443");
+        assert_eq!(port_number("/T/2001:db8::1.https"), "/T/2001:db8::1.443");
+        assert_eq!(port_number("/T/2001:db8::1.443"), "/T/2001:db8::1.443");
+        assert_eq!(
+            port_number("/T/web1:no-such-service"),
+            "/T/web1:no-such-service"
+        );
+        assert_eq!(port_number("plain"), "plain");
+    }
+
+    /// The form that tmsh writes after `cd /`, as a lab device gave it.
+    #[test]
+    fn tmsh_names_relative_to_the_root_folder_are_full() {
+        let text = "ltm pool Tenant/p {
+    members {
+        /Tenant/192.0.2.10:pcsync-https {
+            address 192.0.2.10
+            ratio 2
+        }
+    }
+}
+";
+        let read = read_objects(text, "/", &schema());
+        assert!(read.complete);
+        let [pool] = read.inputs.as_slice() else {
+            panic!()
+        };
+        assert_eq!(pool.name.as_deref(), Some("/Tenant/p"));
+        let [member] = pool.parts.as_slice() else {
+            panic!()
+        };
+        assert_eq!(member.name.as_deref(), Some("/Tenant/192.0.2.10:8443"));
+        let common = read_objects("ltm pool p { }\n", "/Common", &schema());
+        assert_eq!(common.inputs[0].name.as_deref(), Some("/Common/p"));
     }
 
     #[test]
