@@ -108,6 +108,146 @@ impl fmt::Display for Endpoint {
     }
 }
 
+/// A range of addresses: an address and the number of bits that are fixed.
+///
+/// The text of a range of one address has no length, such as `10.0.0.1`.
+/// The address is kept as it was written, so `10.0.0.9/24` keeps the `9`;
+/// [`Prefix::network`] gives the first address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Prefix {
+    /// The address as it was written.
+    pub address: IpAddr,
+    /// The number of fixed bits.
+    pub length: u8,
+}
+
+impl Prefix {
+    /// A range of one address.
+    #[must_use]
+    pub const fn single(address: IpAddr) -> Self {
+        Self {
+            address,
+            length: max_length(address),
+        }
+    }
+
+    /// The number of bits in an address of this family: 32 or 128.
+    #[must_use]
+    pub const fn max_length(&self) -> u8 {
+        max_length(self.address)
+    }
+
+    /// The number of bits that are free in the range.
+    #[must_use]
+    pub const fn host_bits(&self) -> u8 {
+        self.max_length() - self.length
+    }
+
+    /// The first address of the range.
+    #[must_use]
+    pub fn network(&self) -> IpAddr {
+        from_bits(self.address, bits(self.address) & self.mask())
+    }
+
+    /// The range holds the address. An address of the other family is never
+    /// in it.
+    #[must_use]
+    pub fn contains(&self, address: IpAddr) -> bool {
+        address.is_ipv4() == self.address.is_ipv4()
+            && bits(address) & self.mask() == bits(self.address) & self.mask()
+    }
+
+    /// Moves an address from this range to the same place in `to`. The two
+    /// ranges must have the same size.
+    #[must_use]
+    pub fn translate(&self, address: IpAddr, to: &Self) -> IpAddr {
+        let offset = bits(address).wrapping_sub(bits(self.network()));
+        let moved = bits(to.network()).wrapping_add(offset);
+        match to.address {
+            IpAddr::V4(_) => {
+                u32::try_from(moved).map_or(address, |bits| Ipv4Addr::from_bits(bits).into())
+            }
+            IpAddr::V6(_) => Ipv6Addr::from_bits(moved).into(),
+        }
+    }
+
+    fn mask(&self) -> u128 {
+        let width = u32::from(self.max_length());
+        let free = u32::from(self.host_bits());
+        let all = if width == 128 {
+            u128::MAX
+        } else {
+            (1u128 << width) - 1
+        };
+        if free >= 128 {
+            0
+        } else {
+            all & !((1u128 << free) - 1)
+        }
+    }
+}
+
+const fn max_length(address: IpAddr) -> u8 {
+    match address {
+        IpAddr::V4(_) => 32,
+        IpAddr::V6(_) => 128,
+    }
+}
+
+fn bits(address: IpAddr) -> u128 {
+    match address {
+        IpAddr::V4(address) => address.to_bits().into(),
+        IpAddr::V6(address) => address.to_bits(),
+    }
+}
+
+fn from_bits(family: IpAddr, bits: u128) -> IpAddr {
+    match family {
+        IpAddr::V4(_) => Ipv4Addr::from_bits(u32::try_from(bits).unwrap_or_default()).into(),
+        IpAddr::V6(_) => Ipv6Addr::from_bits(bits).into(),
+    }
+}
+
+impl From<IpAddr> for Prefix {
+    fn from(address: IpAddr) -> Self {
+        Self::single(address)
+    }
+}
+
+impl FromStr for Prefix {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || format!("{text:?} is not a prefix or an address");
+        let (address, length) = match text.split_once('/') {
+            Some((address, length)) => (address, Some(length)),
+            None => (text, None),
+        };
+        let address: IpAddr = address.parse().map_err(|_| bad())?;
+        let length = match length {
+            Some(length) if !length.is_empty() && length.bytes().all(|b| b.is_ascii_digit()) => {
+                length.parse().map_err(|_| bad())?
+            }
+            Some(_) => return Err(bad()),
+            None => max_length(address),
+        };
+        if length > max_length(address) {
+            return Err(bad());
+        }
+        Ok(Self { address, length })
+    }
+}
+
+impl fmt::Display for Prefix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.length == self.max_length() {
+            write!(f, "{}", self.address)
+        } else {
+            write!(f, "{}/{}", self.address, self.length)
+        }
+    }
+}
+
 /// The value of a field that is not a link.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Value {
@@ -162,6 +302,64 @@ impl From<Address> for Value {
 impl From<Endpoint> for Value {
     fn from(endpoint: Endpoint) -> Self {
         Self::Endpoint(endpoint)
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+
+    #[test]
+    fn a_prefix_keeps_its_text_and_finds_its_range() {
+        for text in [
+            "10.0.0.1",
+            "10.0.0.0/24",
+            "10.0.0.9/24",
+            "2001:db8::/32",
+            "::/0",
+            "0.0.0.0/0",
+        ] {
+            assert_eq!(text.parse::<Prefix>().unwrap().to_string(), text);
+        }
+        for text in [
+            "",
+            "10.0.0.0/",
+            "10.0.0.0/33",
+            "2001:db8::/129",
+            "host/8",
+            "10.0.0.0/+8",
+        ] {
+            assert!(text.parse::<Prefix>().is_err(), "{text}");
+        }
+        let range: Prefix = "10.0.0.9/24".parse().unwrap();
+        assert_eq!(range.network().to_string(), "10.0.0.0");
+        assert!(range.contains("10.0.0.255".parse().unwrap()));
+        assert!(!range.contains("10.0.1.0".parse().unwrap()));
+        assert!(!range.contains("::a".parse().unwrap()));
+        let all: Prefix = "0.0.0.0/0".parse().unwrap();
+        assert!(all.contains("192.0.2.1".parse().unwrap()));
+        assert_eq!(all.host_bits(), 32);
+    }
+
+    #[test]
+    fn a_translation_keeps_the_place_in_the_range() {
+        let moved = |address: &str, from: &str, to: &str| {
+            let from: Prefix = from.parse().unwrap();
+            from.translate(address.parse().unwrap(), &to.parse().unwrap())
+                .to_string()
+        };
+        assert_eq!(
+            moved("203.0.113.10", "203.0.113.0/28", "10.0.0.0/28"),
+            "10.0.0.10"
+        );
+        assert_eq!(
+            moved("2001:db8::a", "2001:db8::/124", "10.0.0.16/28"),
+            "10.0.0.26"
+        );
+        assert_eq!(
+            moved("255.255.255.255", "255.255.255.0/24", "10.0.0.0/24"),
+            "10.0.0.255"
+        );
     }
 }
 

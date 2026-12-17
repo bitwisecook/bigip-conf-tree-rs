@@ -49,5 +49,5 @@ pub use kind::{Kind, ObjectRef};
 pub use observation::{Observation, Presence, Provenance};
 pub use schema::{Field, Form, KindSchema, Schema};
 pub use state::{FieldState, Origin, UnreadReason};
-pub use value::{Address, Endpoint, Value, unescape};
+pub use value::{Address, Endpoint, Prefix, Value, unescape};
 pub use view::{BuildError, Coverage, Handle, LinkError, Object, Reason, Shared, Use, View};
