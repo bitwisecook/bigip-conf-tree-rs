@@ -202,6 +202,15 @@ fn the_schema_of_a_kind_comes_from_its_parts() {
             .with("reviewed", "true"),
         Record::new(Part::Rest, "field", "ltm/rule#definition").with("name", "apiAnonymous"),
         Record::new(Part::Tmsh, "kind", "net/vlan").with("component", "net vlan"),
+        Record::new(Part::Model, "kind", "gtm/pool/a"),
+        Record::new(Part::Model, "field", "gtm/pool/a#disabled")
+            .with("form", "flag")
+            .with("default", "true")
+            .with("order", "1"),
+        Record::new(Part::Model, "field", "gtm/pool/a#enabled")
+            .with("form", "flag")
+            .with("default", "true")
+            .with("order", "2"),
     ]);
     let schema = catalogue.schema();
     let digest = format!("sha256:{}", catalogue.digest());
@@ -225,6 +234,16 @@ fn the_schema_of_a_kind_comes_from_its_parts() {
     assert_eq!(schema.supplied, [Kind::new("ltm rule")]);
     // A kind that only a capture names is in the schema, for reading.
     assert!(schema.get(&Kind::new("net vlan")).is_some());
+    // A captured pair of flags is one field with its opposite word.
+    let pool = schema.get(&Kind::new("gtm pool a")).unwrap();
+    let names: Vec<_> = pool.fields.iter().map(|f| &*f.name).collect();
+    assert_eq!(names, ["enabled"]);
+    let enabled = pool.get("enabled").unwrap();
+    assert_eq!(
+        enabled.opposite,
+        Some(("disabled".into(), "disabled".into()))
+    );
+    assert_eq!(enabled.omitted.as_deref(), Some("true"));
     let entry = catalogue.kind("ltm/virtual").unwrap();
     let generation = entry
         .fields

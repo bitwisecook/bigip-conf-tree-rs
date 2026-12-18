@@ -643,15 +643,34 @@ impl KindEntry {
         // A kind with reviewed fields has only those. Any other kind has its
         // captured fields, for reading.
         let reviewed = self.fields.iter().any(|field| field.reviewed);
-        let fields = self.fields.iter().filter(|f| f.reviewed || !reviewed);
+        let fields: Vec<&FieldEntry> = self
+            .fields
+            .iter()
+            .filter(|f| f.reviewed || !reviewed)
+            .collect();
+        // A captured pair of flags `enabled` and `disabled` is one field: the
+        // device keeps one of the two keywords, so `disabled` is the word
+        // that means false, as in a reviewed kind.
+        let flag = |name: &str| {
+            fields
+                .iter()
+                .any(|f| *f.name == *name && *f.form == *"flag" && f.tmsh_opposite.is_none())
+        };
+        let pair = flag("enabled") && flag("disabled");
         for field in fields {
             if *field.form == *"code" {
                 let rest = field.rest.as_deref().unwrap_or(&field.name);
                 schema.code = Some(rest.into());
                 continue;
             }
-            if let Some(field) = field.schema() {
-                schema = schema.field(field);
+            if pair && *field.name == *"disabled" {
+                continue;
+            }
+            if let Some(mut built) = field.schema() {
+                if pair && *field.name == *"enabled" {
+                    built = built.opposite("disabled", "disabled").omitted("true");
+                }
+                schema = schema.field(built);
             }
         }
         schema.named_after = self.named_after.as_deref().map(Arc::from);
