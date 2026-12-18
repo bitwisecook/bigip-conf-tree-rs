@@ -261,3 +261,32 @@ aliases = "ltm/profile/mapt"
     assert!(!kind.reviewed);
     assert_eq!(kind.aliases, ["ltm/profile/mapt".into()]);
 }
+
+#[test]
+fn a_private_pack_compiles_only_in_a_private_build() {
+    let pack = |scope: &str| {
+        Input {
+        name: format!("{scope}.toml"),
+        form: Form::Pack,
+        origin: "a test".into(),
+        scope: scope.into(),
+        bytes: format!(
+            "[source]\nname = \"{scope}\"\norigin = \"a test\"\nscope = \"{scope}\"\n\n[[kind]]\nid = \"asm/test\"\ndisplay = \"Test\"\n"
+        )
+        .into_bytes(),
+    }
+    };
+    assert!(matches!(
+        compile(&[pack("private")]),
+        Err(CompileError::Scope { .. })
+    ));
+    assert!(compile_private(&[], &[pack("private")]).is_ok());
+    assert!(matches!(
+        compile_private(&[pack("private")], &[]),
+        Err(CompileError::Scope { .. })
+    ));
+    assert!(matches!(
+        compile_private(&[], &[pack("public")]),
+        Err(CompileError::Scope { .. })
+    ));
+}

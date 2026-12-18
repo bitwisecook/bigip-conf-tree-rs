@@ -101,7 +101,7 @@ impl fmt::Display for CompileError {
             Self::Scope { input, scope } => {
                 write!(
                     f,
-                    "{input} has the scope {scope:?}, and the public build needs \"public\""
+                    "{input} has the scope {scope:?}: a public input needs \"public\", and a private pack \"private\""
                 )
             }
             Self::Input { input, reason } => write!(f, "{input} cannot be read: {reason}"),
@@ -176,12 +176,30 @@ impl Facts {
 /// An input without an origin, with a scope that is not public, that cannot
 /// be read, or that does not agree with another input of the same layer.
 pub fn compile(inputs: &[Input]) -> Result<Catalogue, CompileError> {
+    compile_scoped(inputs, &[])
+}
+
+/// Compile the public inputs and private packs into one catalogue, for a
+/// private build. A private pack adds to the public inputs. Its scope is
+/// `private`, and each public input keeps the scope `public`.
+///
+/// # Errors
+/// As [`compile`], and a private input whose scope is not `private`.
+pub fn compile_private(public: &[Input], private: &[Input]) -> Result<Catalogue, CompileError> {
+    compile_scoped(public, private)
+}
+
+fn compile_scoped(public: &[Input], private: &[Input]) -> Result<Catalogue, CompileError> {
     let mut facts = Facts::default();
-    for input in inputs {
+    let scoped = public
+        .iter()
+        .map(|input| (input, "public"))
+        .chain(private.iter().map(|input| (input, "private")));
+    for (input, scope) in scoped {
         if input.origin.trim().is_empty() || input.scope.trim().is_empty() {
             return Err(CompileError::NoOrigin(input.name.clone()));
         }
-        if input.scope != "public" {
+        if input.scope != scope {
             return Err(CompileError::Scope {
                 input: input.name.clone(),
                 scope: input.scope.clone(),
