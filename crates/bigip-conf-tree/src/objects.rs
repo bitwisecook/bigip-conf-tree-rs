@@ -249,6 +249,10 @@ fn read_body(
         match &field.form {
             Form::Parts(kind) => {
                 *input.collections.entry(name.into()).or_default() += 1;
+                // `all-properties` writes `none` for a list with no parts.
+                if value == "none" {
+                    continue;
+                }
                 let (blocks, all) = scan_blocks(inside(value), |_| {});
                 complete &= all;
                 for block in blocks {
@@ -257,7 +261,7 @@ fn read_body(
                     // A part named after a link has a path. tmsh writes it
                     // relative to its current folder, as it writes the object.
                     let header = if named_after {
-                        let header = if header.starts_with('/') || !header.contains('/') {
+                        let header = if header.starts_with('/') {
                             header
                         } else {
                             format!("{}/{header}", folder.trim_end_matches('/'))
@@ -656,6 +660,18 @@ mod tests {
         assert_eq!(member.name.as_deref(), Some("/Tenant/192.0.2.10:8443"));
         let common = read_objects("ltm pool p { }\n", "/Common", &schema());
         assert_eq!(common.inputs[0].name.as_deref(), Some("/Common/p"));
+        // A member without a folder is in the folder of the session.
+        let text = "ltm pool p {\n    members {\n        web1:http { }\n    }\n}\n";
+        let short = read_objects(text, "/Common", &schema());
+        assert_eq!(
+            short.inputs[0].parts[0].name.as_deref(),
+            Some("/Common/web1:80")
+        );
+        // `all-properties` states an empty list as `none`.
+        let none = read_objects("ltm pool p {\n    members none\n}\n", "/Common", &schema());
+        assert!(none.complete);
+        assert_eq!(none.inputs[0].parts.len(), 0);
+        assert_eq!(none.inputs[0].collections.get("members"), Some(&1));
     }
 
     #[test]
