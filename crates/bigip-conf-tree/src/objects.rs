@@ -329,8 +329,9 @@ const CODE_PROPERTIES: [&str; 7] = [
     "signing-key",
 ];
 
-/// The properties before the code, and the code without the line breaks that
-/// the braces of the text form add, as REST gives it.
+/// The properties before the code, and the code as BIG-IP stores it and REST
+/// gives it: the text between the braces, without whitespace at either end.
+/// The indent of the lines inside stays.
 fn code(body: &str) -> (Vec<(&str, &str)>, &str) {
     let mut body = body.strip_prefix('\n').unwrap_or(body);
     let mut properties = Vec::new();
@@ -345,7 +346,7 @@ fn code(body: &str) -> (Vec<(&str, &str)>, &str) {
         properties.push(property);
         body = rest;
     }
-    (properties, body.strip_suffix('\n').unwrap_or(body))
+    (properties, body.trim())
 }
 
 /// The full path of a link that tmsh wrote relative to `folder`. `none`
@@ -510,10 +511,11 @@ mod tests {
         );
         assert_eq!(rule.words["app-service"].as_ref(), "none");
         assert!(!rule.words.contains_key("partition"));
-        // Code with four spaces before its first line keeps it.
+        // A line of code is not a property. BIG-IP stores the code without
+        // the spaces before its first line.
         let text = "ltm rule P/s {\n    set x 1\n}\n";
         let read = read_objects(text, "/", &schema());
-        assert_eq!(read.inputs[0].code.as_deref(), Some("    set x 1"));
+        assert_eq!(read.inputs[0].code.as_deref(), Some("set x 1"));
     }
 
     #[test]
@@ -645,6 +647,16 @@ mod tests {
     }
 
     /// The form that tmsh writes after `cd /`, as a lab device gave it.
+    #[test]
+    fn code_has_no_whitespace_at_either_end() {
+        let text = "ltm rule /A/r {\n    when HTTP_REQUEST {\n        log local0. x\n    }\n\n}\n";
+        let read = read_objects(text, "/Common", &schema());
+        assert_eq!(
+            read.inputs[0].code.as_deref(),
+            Some("when HTTP_REQUEST {\n        log local0. x\n    }")
+        );
+    }
+
     #[test]
     fn tmsh_names_relative_to_the_root_folder_are_full() {
         let text = "ltm pool Tenant/p {
