@@ -1,0 +1,265 @@
+# Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
+# SPDX-License-Identifier: MIT
+#
+# The reviewed layer of the model, tmsh and REST parts for certificates, SSL
+# profiles and cipher groups. The facts come from public documentation and
+# from lab reads of 21.1.0.4.
+
+[source]
+name = "tls"
+origin = "Reviewed by hand from public documentation and lab reads of 21.1.0.4"
+scope = "public"
+layer = "reviewed"
+
+# A certificate file. The device reads the file and gives the facts of its
+# first certificate. A saved configuration has only the path of the file, so
+# the archive codec reads the facts from the file.
+[[kind]]
+id = "sys/file/ssl-cert"
+display = "Certificate"
+tmsh = "sys file ssl-cert"
+rest = "/mgmt/tm/sys/file/ssl-cert"
+tm = "tm:sys:file:ssl-cert:ssl-certstate"
+supplied = true
+
+[[kind.field]]
+name = "subject"
+form = "text"
+device = true
+display = "Subject"
+
+[[kind.field]]
+name = "issuer"
+form = "text"
+device = true
+display = "Issuer"
+
+[[kind.field]]
+name = "expiration-date"
+form = "integer"
+device = true
+rest = "expirationDate"
+unit = "seconds since 1970"
+display = "Expires"
+
+[[kind.field]]
+name = "key-type"
+form = "text"
+device = true
+rest = "keyType"
+display = "Key type"
+
+[[kind.field]]
+name = "certificate-key-size"
+form = "integer"
+device = true
+rest = "certificateKeySize"
+unit = "bits"
+display = "Key size"
+
+[[kind.field]]
+name = "certificate-key-curve-name"
+form = "text"
+device = true
+rest = "certificateKeyCurveName"
+keywords = ["none"]
+display = "Curve"
+
+[[kind.field]]
+name = "fingerprint"
+form = "text"
+device = true
+display = "Fingerprint"
+
+[[kind.field]]
+name = "cache-path"
+form = "text"
+rest = "cachePath"
+display = "Cache path"
+
+[[kind.field]]
+name = "system-path"
+form = "text"
+device = true
+rest = "systemPath"
+display = "System path"
+
+# tmsh writes `bundle-certificates none` also for a bundle.
+[[kind.field]]
+name = "bundle-certificates"
+form = "parts"
+to = ["sys/file/ssl-cert/bundle-certificates"]
+device = true
+not-in-text = true
+rest = "bundleCertificates"
+display = "Certificates in the bundle"
+
+# One certificate of a bundle. REST names it after the file, with its
+# position from 0.
+[[kind]]
+id = "sys/file/ssl-cert/bundle-certificates"
+display = "Certificate in a bundle"
+part-of = "sys/file/ssl-cert"
+rest = "/mgmt/tm/sys/file/ssl-cert/{resource-id}/bundle-certificates"
+tm = "tm:sys:file:ssl-cert:bundle-certificates:bundle-certificatesstate"
+
+[[kind.field]]
+name = "subject"
+form = "text"
+device = true
+
+[[kind.field]]
+name = "issuer"
+form = "text"
+device = true
+
+[[kind.field]]
+name = "expiration-date"
+form = "integer"
+device = true
+rest = "expirationDate"
+
+[[kind.field]]
+name = "key-type"
+form = "text"
+device = true
+rest = "keyType"
+
+[[kind.field]]
+name = "certificate-key-size"
+form = "integer"
+device = true
+rest = "certificateKeySize"
+
+[[kind.field]]
+name = "certificate-key-curve-name"
+form = "text"
+device = true
+rest = "certificateKeyCurveName"
+keywords = ["none"]
+
+[[kind.field]]
+name = "fingerprint"
+form = "text"
+device = true
+
+[[kind]]
+id = "ltm/profile/client-ssl"
+display = "Client SSL profile"
+tmsh = "ltm profile client-ssl"
+rest = "/mgmt/tm/ltm/profile/client-ssl"
+tm = "tm:ltm:profile:client-ssl:client-sslstate"
+supplied = true
+
+[[kind.field]]
+name = "defaults-from"
+form = "link"
+to = ["ltm/profile/client-ssl"]
+rest = "defaultsFrom"
+display = "Parent profile"
+
+[[kind.field]]
+name = "cipher-group"
+form = "link"
+to = ["ltm/cipher/group"]
+rest = "cipherGroup"
+keywords = ["none"]
+display = "Cipher group"
+
+[[kind.field]]
+name = "ciphers"
+form = "text"
+keywords = ["none"]
+display = "Ciphers"
+
+[[kind.field]]
+name = "options"
+form = "text"
+rest = "tmOptions"
+keywords = ["none"]
+display = "Options"
+
+[[kind]]
+id = "ltm/profile/server-ssl"
+display = "Server SSL profile"
+tmsh = "ltm profile server-ssl"
+rest = "/mgmt/tm/ltm/profile/server-ssl"
+tm = "tm:ltm:profile:server-ssl:server-sslstate"
+supplied = true
+
+[[kind.field]]
+name = "defaults-from"
+form = "link"
+to = ["ltm/profile/server-ssl"]
+rest = "defaultsFrom"
+display = "Parent profile"
+
+[[kind.field]]
+name = "cipher-group"
+form = "link"
+to = ["ltm/cipher/group"]
+rest = "cipherGroup"
+keywords = ["none"]
+display = "Cipher group"
+
+[[kind.field]]
+name = "ciphers"
+form = "text"
+keywords = ["none"]
+display = "Ciphers"
+
+[[kind.field]]
+name = "options"
+form = "text"
+rest = "tmOptions"
+keywords = ["none"]
+display = "Options"
+
+# BIG-IP first removes what `exclude` names from `allow`, then keeps only what
+# each `require` also has.
+[[kind]]
+id = "ltm/cipher/group"
+display = "Cipher group"
+tmsh = "ltm cipher group"
+rest = "/mgmt/tm/ltm/cipher/group"
+tm = "tm:ltm:cipher:group:groupstate"
+supplied = true
+
+[[kind.field]]
+name = "allow"
+form = "links"
+to = ["ltm/cipher/rule"]
+display = "Allow"
+
+[[kind.field]]
+name = "require"
+form = "links"
+to = ["ltm/cipher/rule"]
+display = "Require"
+
+[[kind.field]]
+name = "exclude"
+form = "links"
+to = ["ltm/cipher/rule"]
+display = "Exclude"
+
+[[kind]]
+id = "ltm/cipher/rule"
+display = "Cipher rule"
+tmsh = "ltm cipher rule"
+rest = "/mgmt/tm/ltm/cipher/rule"
+tm = "tm:ltm:cipher:rule:rulestate"
+supplied = true
+
+[[kind.field]]
+name = "cipher"
+form = "text"
+display = "Cipher suites"
+
+# A saved rule with the default groups can leave them out.
+[[kind.field]]
+name = "dh-groups"
+form = "text"
+default = "DEFAULT"
+rest = "dhGroups"
+display = "Key exchange groups"

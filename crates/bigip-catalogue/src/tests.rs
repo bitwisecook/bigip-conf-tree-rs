@@ -51,9 +51,18 @@ fn the_package_inputs_give_the_reviewed_kinds_and_every_tmsh_topic() {
     // The body of a tmsh script is code too.
     let script = schema.get(&Kind::new("cli script")).unwrap();
     assert_eq!(script.code.as_deref(), Some("apiAnonymous"));
+    // tmsh writes `bundle-certificates none` also for a bundle, and a saved
+    // configuration has no facts of a certificate.
+    let certificate = schema.get(&Kind::new("sys file ssl-cert")).unwrap();
+    let bundle = certificate.get("bundle-certificates").unwrap();
+    assert!(bundle.not_in_text && bundle.device);
+    assert!(certificate.get("expiration-date").unwrap().device);
+    assert!(!certificate.get("cache-path").unwrap().device);
+    let profile = schema.get(&Kind::new("ltm profile client-ssl")).unwrap();
+    assert_eq!(&*profile.get("ciphers").unwrap().keywords, ["none".into()]);
     // Every input has a record of its origin and scope.
     let sources = catalogue.sources();
-    assert_eq!(sources.len(), 4);
+    assert_eq!(sources.len(), 5);
     assert!(
         sources
             .iter()

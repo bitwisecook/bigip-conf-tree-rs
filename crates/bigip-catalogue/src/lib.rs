@@ -287,10 +287,11 @@ pub fn manifest_inputs(
 /// Never: the manifest and its inputs are part of the package.
 #[must_use]
 pub fn own_inputs() -> Vec<Input> {
-    let files: [(&str, &[u8]); 4] = [
+    let files: [(&str, &[u8]); 5] = [
         ("ltm.toml", include_bytes!("../packs/ltm.toml")),
         ("gtm.toml", include_bytes!("../packs/gtm.toml")),
         ("cli.toml", include_bytes!("../packs/cli.toml")),
+        ("tls.toml", include_bytes!("../packs/tls.toml")),
         (
             "tmsh-v17-topics.tsv",
             include_bytes!("../packs/tmsh-v17-topics.tsv"),
