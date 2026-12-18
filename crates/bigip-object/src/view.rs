@@ -10,7 +10,8 @@ use std::{
 };
 
 use crate::{
-    CodeName, Draft, Form, Input, Kind, KindSchema, ObjectRef, Observation, Schema, Value,
+    CodeName, Draft, FieldState, Form, Input, Kind, KindSchema, ObjectRef, Observation, Provenance,
+    Schema, Value,
     graph::{Graph, Link, Name, Node, NodeId, Target, Via},
     name::{candidates, candidates_in_code, folder, split_port},
 };
@@ -96,6 +97,23 @@ impl fmt::Display for LinkError {
 }
 
 impl Error for LinkError {}
+
+/// One field that two sources of a device give with different values. The
+/// view keeps the value of the first source in the order of the profile,
+/// and reports the others here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceDifference<'v> {
+    /// The object or the part.
+    pub key: &'v ObjectRef,
+    /// The field.
+    pub field: &'v str,
+    /// The value that the view keeps.
+    pub kept: Option<&'v FieldState>,
+    /// The source of the kept value.
+    pub source: &'v Provenance,
+    /// The value of each other source.
+    pub others: &'v [(Provenance, FieldState)],
+}
 
 /// The objects that one load returned. It never changes, and cloning it is cheap.
 #[derive(Clone)]
@@ -268,6 +286,31 @@ impl View {
     #[must_use]
     pub fn observations(&self) -> &BTreeMap<ObjectRef, Observation> {
         &self.0.observations
+    }
+
+    /// Each field that two sources of the device give with different
+    /// values, in the order of the keys, the parts after their object.
+    #[must_use]
+    pub fn differences(&self) -> Vec<SourceDifference<'_>> {
+        fn collect<'v>(observation: &'v Observation, out: &mut Vec<SourceDifference<'v>>) {
+            for (field, others) in &observation.differences {
+                out.push(SourceDifference {
+                    key: &observation.key,
+                    field,
+                    kept: observation.fields.get(field.as_ref()),
+                    source: &observation.provenance,
+                    others,
+                });
+            }
+            for part in observation.parts.values() {
+                collect(part, out);
+            }
+        }
+        let mut out = Vec::new();
+        for observation in self.0.observations.values() {
+            collect(observation, &mut out);
+        }
+        out
     }
 
     /// True when both loads give the same facts, whatever their sources.

@@ -54,5 +54,5 @@ pub use state::{FieldState, Origin, UnreadReason};
 pub use value::{Address, Endpoint, Prefix, Value, unescape};
 pub use view::{
     BuildError, Collection, Coverage, Direction, FieldTest, Handle, Hop, LinkError, LinkTest,
-    Linked, Object, Query, Reached, Reason, Shared, Use, View,
+    Linked, Object, Query, Reached, Reason, Shared, SourceDifference, Use, View,
 };

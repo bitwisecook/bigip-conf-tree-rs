@@ -27,6 +27,14 @@ pub struct Observation {
     /// that the device keeps and the version in effect. `None` for an object
     /// that owns no cycle, or when the source did not read it.
     pub activation: Option<Activation>,
+    /// The source of each field that another source of the same device
+    /// gave, because the source of `provenance` does not give it. Empty for
+    /// a read of one source.
+    pub sources: BTreeMap<Box<str>, Provenance>,
+    /// Each field that another source of the same device gives with a
+    /// different value: the value of each other source. The field keeps the
+    /// value of the first source in the order of the profile.
+    pub differences: BTreeMap<Box<str>, Vec<(Provenance, FieldState)>>,
 }
 
 /// The state of the apply cycle of one owner. In some modules a write stores
@@ -106,7 +114,16 @@ impl Observation {
             parts: BTreeMap::new(),
             provenance,
             activation: None,
+            sources: BTreeMap::new(),
+            differences: BTreeMap::new(),
         }
+    }
+
+    /// The source of a field: the source that gave it, when another source
+    /// than that of the object did.
+    #[must_use]
+    pub fn source_of(&self, name: &str) -> &Provenance {
+        self.sources.get(name).unwrap_or(&self.provenance)
     }
 
     /// The state of a field, `Unread` when the source did not give it.
