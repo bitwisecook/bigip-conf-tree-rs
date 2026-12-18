@@ -57,6 +57,9 @@ pub enum Part {
     Declared,
     /// Entities of the WAF service.
     Waf,
+    /// Pages, forms and fields of the Configuration utility, for the items
+    /// that only the GUI writes.
+    Gui,
     /// Tables and columns of statistics.
     Tmstat,
     /// Operations, facets and the equivalence of fields across drivers.
@@ -75,13 +78,14 @@ pub enum Part {
 
 impl Part {
     /// Every part, in the order of the file.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Sources,
         Self::Model,
         Self::Tmsh,
         Self::Rest,
         Self::Declared,
         Self::Waf,
+        Self::Gui,
         Self::Tmstat,
         Self::Adaptor,
         Self::Cycle,
@@ -101,6 +105,7 @@ impl Part {
             Self::Rest => "rest",
             Self::Declared => "declared",
             Self::Waf => "waf",
+            Self::Gui => "gui",
             Self::Tmstat => "tmstat",
             Self::Adaptor => "adaptor",
             Self::Cycle => "cycle",
