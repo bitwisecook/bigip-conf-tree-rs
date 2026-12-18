@@ -1,7 +1,10 @@
 // Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
 // SPDX-License-Identifier: MIT
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crate::Kind;
 
@@ -36,6 +39,9 @@ pub struct Input {
     pub code_names: Option<Vec<CodeName>>,
     /// Where the source wrote it, if the source is text.
     pub span: Option<Span>,
+    /// The fields that the source does not give, such as a field that the
+    /// device sets, in a saved configuration. Their state is unread.
+    pub not_given: BTreeSet<Box<str>>,
 }
 
 /// A name that a command in code gives.
@@ -75,6 +81,7 @@ impl Input {
             unread: vec![],
             code_names: None,
             span: None,
+            not_given: BTreeSet::new(),
         }
     }
 

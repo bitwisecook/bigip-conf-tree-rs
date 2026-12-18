@@ -418,6 +418,7 @@ impl Catalogue {
             default: fact("default"),
             replace_only: model.is_some_and(|m| m.flag("replace-only")),
             device: model.is_some_and(|m| m.flag("device")),
+            not_in_text: model.is_some_and(|m| m.flag("not-in-text")),
             reviewed: model.is_some_and(|m| m.flag("reviewed")),
             display: fact("display"),
             summary: fact("summary"),
@@ -660,6 +661,8 @@ impl KindEntry {
 }
 
 /// A field, with the facts of the model, tmsh and REST parts.
+// Each flag is a separate fact of the pack about one field, not a state.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldEntry {
     /// The catalogue name, such as `default-pool`.
@@ -677,6 +680,8 @@ pub struct FieldEntry {
     pub replace_only: bool,
     /// The device sets the field, such as a generation.
     pub device: bool,
+    /// Configuration text does not describe the field.
+    pub not_in_text: bool,
     /// A pack reviewed the field. Any other field is captured only.
     pub reviewed: bool,
     /// The name to show.
@@ -744,7 +749,14 @@ impl FieldEntry {
         if self.replace_only {
             field = field.fixed();
         }
-        Some(field)
+        if self.device {
+            field = field.device();
+        }
+        if self.not_in_text {
+            field = field.not_in_text();
+        }
+        let keywords: Vec<&str> = self.keywords.iter().map(AsRef::as_ref).collect();
+        Some(field.keywords(&keywords))
     }
 }
 

@@ -106,6 +106,14 @@ pub struct Field {
     pub omitted: Option<Box<str>>,
     /// Whether it can be set only when the object is created.
     pub fixed: bool,
+    /// Words that the field takes besides the values of its form, such as
+    /// `none` for a setting that a profile can clear.
+    pub keywords: Vec<Box<str>>,
+    /// The device sets the field, so a saved configuration does not have it.
+    pub device: bool,
+    /// Configuration text does not describe the field. A word for it in text
+    /// states nothing, and the field is unread.
+    pub not_in_text: bool,
 }
 
 impl Field {
@@ -138,6 +146,9 @@ impl Field {
             opposite: None,
             omitted: None,
             fixed: false,
+            keywords: vec![],
+            device: false,
+            not_in_text: false,
         }
     }
 
@@ -167,6 +178,27 @@ impl Field {
     #[must_use]
     pub fn fixed(mut self) -> Self {
         self.fixed = true;
+        self
+    }
+
+    /// Name the words that the field takes besides values of its form.
+    #[must_use]
+    pub fn keywords(mut self, words: &[&str]) -> Self {
+        self.keywords = words.iter().map(|&word| word.into()).collect();
+        self
+    }
+
+    /// Mark as set by the device.
+    #[must_use]
+    pub fn device(mut self) -> Self {
+        self.device = true;
+        self
+    }
+
+    /// Mark as not described by configuration text.
+    #[must_use]
+    pub fn not_in_text(mut self) -> Self {
+        self.not_in_text = true;
         self
     }
 }

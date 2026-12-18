@@ -246,6 +246,12 @@ fn read_body(
             continue;
         };
         let name = field.name.as_ref();
+        // tmsh writes `bundle-certificates none` for every certificate file,
+        // also for a bundle. Such a word states nothing.
+        if field.not_in_text {
+            input.not_given.insert(name.into());
+            continue;
+        }
         match &field.form {
             Form::Parts(kind) => {
                 *input.collections.entry(name.into()).or_default() += 1;
