@@ -23,6 +23,52 @@ pub struct Observation {
     pub parts: BTreeMap<Box<str>, Observation>,
     /// Where the facts came from.
     pub provenance: Provenance,
+    /// The apply cycle of an owner, such as an access profile: the version
+    /// that the device keeps and the version in effect. `None` for an object
+    /// that owns no cycle, or when the source did not read it.
+    pub activation: Option<Activation>,
+}
+
+/// The state of the apply cycle of one owner. In some modules a write stores
+/// a change, and a second operation puts it into effect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Activation {
+    /// The object that an apply acts on: the access profile, the LTM policy
+    /// or the WAF policy.
+    pub owner: ObjectRef,
+    /// The revision of the version that the device keeps.
+    pub stored: Option<u64>,
+    /// The revision of the version in effect, such as the active generation
+    /// of an access profile. `None` if it was never applied or not read.
+    pub active: Option<u64>,
+    /// Whether stored changes are not in effect.
+    pub unapplied: Unapplied,
+    /// Who can put a change into effect.
+    pub applier: Applier,
+    /// The source that read the markers.
+    pub source: Box<str>,
+}
+
+/// Whether stored changes of an owner are not in effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unapplied {
+    /// A marker shows stored changes that are not in effect.
+    Yes,
+    /// A marker shows that every stored change is in effect.
+    No,
+    /// No marker could tell.
+    Unknown,
+}
+
+/// Who can put a stored change into effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applier {
+    /// Only an apply of a plan.
+    Plan,
+    /// Only the device, as for AFM rules in automatic mode.
+    Device,
+    /// A plan and the device, as for a WAF policy with automatic apply.
+    Both,
 }
 
 /// Whether an object exists. Absence needs proof.
@@ -59,6 +105,7 @@ impl Observation {
             fields: BTreeMap::new(),
             parts: BTreeMap::new(),
             provenance,
+            activation: None,
         }
     }
 
