@@ -16,8 +16,9 @@ pub enum Form {
     Flag,
     /// An address without a port.
     Address,
-    /// An address with a port.
-    Endpoint,
+    /// An address with a port. The address can be an object of these kinds,
+    /// such as the virtual address of a destination, which has a folder.
+    Endpoint(Vec<Kind>),
     /// A network that limits another address, such as a virtual's source. It is
     /// kept as text, and any route domain in it repeats the other address's.
     Network,
@@ -43,7 +44,10 @@ impl Form {
     #[must_use]
     pub fn targets(&self) -> &[Kind] {
         match self {
-            Self::Link(kinds) | Self::Links(kinds) | Self::Monitors(kinds) => kinds,
+            Self::Link(kinds)
+            | Self::Links(kinds)
+            | Self::Monitors(kinds)
+            | Self::Endpoint(kinds) => kinds,
             _ => &[],
         }
     }
@@ -63,7 +67,7 @@ impl Form {
                 .next()
                 .and_then(|leaf| leaf.parse().ok())
                 .map(Value::Address),
-            Self::Endpoint => text.parse().ok().map(Value::Endpoint),
+            Self::Endpoint(_) => text.parse().ok().map(Value::Endpoint),
             _ => None,
         }
         .unwrap_or_else(|| Value::Text(text.into()))
@@ -78,7 +82,7 @@ impl Form {
                 | (Self::Integer | Self::Monitors(_), Value::Integer(_))
                 | (Self::Flag, Value::Flag(_))
                 | (Self::Address, Value::Address(_))
-                | (Self::Endpoint, Value::Endpoint(_))
+                | (Self::Endpoint(_), Value::Endpoint(_))
                 | (Self::Links(_), Value::List(_))
         )
     }

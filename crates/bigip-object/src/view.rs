@@ -831,6 +831,22 @@ impl<'n> Names<'n> {
                         values.insert(field.name.clone(), rule);
                     }
                 }
+                // A destination is an endpoint and a link to its address.
+                (form @ Form::Endpoint(targets), Some(text)) => {
+                    let value = form.read(&text);
+                    if let Value::Endpoint(endpoint) = &value
+                        && !targets.is_empty()
+                    {
+                        // The address in the folder of the text, without the
+                        // port or brackets, such as `/Common/2001:db8::10%0`.
+                        let address = match text.rsplit_once('/') {
+                            Some((folder, _)) => format!("{folder}/{}", endpoint.address),
+                            None => endpoint.address.to_string(),
+                        };
+                        names.push(address.into());
+                    }
+                    values.insert(field.name.clone(), value);
+                }
                 (form, Some(text)) if !form.targets().is_empty() => names.push(text),
                 (form, Some(text)) => {
                     values.insert(field.name.clone(), form.read(&text));

@@ -185,7 +185,12 @@ impl UniqueKey {
     ) -> Option<Self> {
         let mut fields = vec![];
         for name in &known.unique {
-            let links = links.iter().filter(|link| link.field == *name);
+            // An endpoint is the address. Its link to the object of the address
+            // follows from it, and a new object may not have the link yet.
+            let endpoint = known
+                .get(name)
+                .is_some_and(|field| matches!(field.form, crate::Form::Endpoint(_)));
+            let links = links.iter().filter(|link| link.field == *name && !endpoint);
             let targets: Vec<_> = links.map(|link| link.target.clone()).collect();
             // A new object does not state the defaults that BIG-IP will give it.
             let value = values.get(name).and_then(|value| match known.get(name) {

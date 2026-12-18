@@ -304,7 +304,7 @@ fn read_body(
                     .words
                     .insert(name.into(), words.collect::<Vec<_>>().join(" ").into());
             }
-            Form::Endpoint => {
+            Form::Endpoint(_) => {
                 let value = full(&plain(value), folder);
                 input.words.insert(name.into(), port_number(&value).into());
             }
@@ -596,7 +596,7 @@ mod tests {
     fn files_make_one_view_and_undescribed_fields_keep_their_names() {
         use bigip_object::Via;
         let base = "ltm persistence cookie /Common/cookie {\n    method insert\n}\n";
-        let main = "ltm virtual /A/vs {\n    destination /A/10.0.0.1:80\n    persist {\n        /Common/cookie {\n            default yes\n        }\n    }\n}\n";
+        let main = "ltm virtual-address /A/10.0.0.1 { }\nltm virtual /A/vs {\n    destination /A/10.0.0.1:80\n    persist {\n        /Common/cookie {\n            default yes\n        }\n    }\n}\n";
         let read = read_view("lab", &[("base.conf", base), ("bigip.conf", main)]).unwrap();
         assert!(read.complete);
         let server = read.view.of_kind(&Kind::new("ltm virtual")).next().unwrap();
@@ -605,15 +605,23 @@ mod tests {
             .into_iter()
             .map(|link| (link.field, link.via, link.target.unwrap().to_string()))
             .collect();
+        // A destination is a link to its virtual address.
         assert_eq!(
             links,
-            [(
-                "persist",
-                Via::Text,
-                "ltm persistence cookie /Common/cookie".to_owned()
-            )]
+            [
+                (
+                    "destination",
+                    Via::Field,
+                    "ltm virtual-address /A/10.0.0.1".to_owned()
+                ),
+                (
+                    "persist",
+                    Via::Text,
+                    "ltm persistence cookie /Common/cookie".to_owned()
+                )
+            ]
         );
-        let cookie = server.links()[0].target.clone().unwrap();
+        let cookie = server.links()[1].target.clone().unwrap();
         assert_eq!(cookie.span().unwrap().file.as_deref(), Some("base.conf"));
         assert_eq!(server.span().unwrap().file.as_deref(), Some("bigip.conf"));
     }

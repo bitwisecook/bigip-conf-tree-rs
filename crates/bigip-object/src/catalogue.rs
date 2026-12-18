@@ -717,7 +717,7 @@ impl FieldEntry {
             "integer" => Form::Integer,
             "flag" => Form::Flag,
             "address" => Form::Address,
-            "endpoint" => Form::Endpoint,
+            "endpoint" => Form::Endpoint(to()),
             "network" => Form::Network,
             "link" => Form::Link(to()),
             "links" => Form::Links(to()),

@@ -29,6 +29,7 @@ display = "Description"
 [[kind.field]]
 name = "destination"
 form = "endpoint"
+to = ["ltm/virtual-address"]
 display = "Destination"
 
 [[kind.field]]

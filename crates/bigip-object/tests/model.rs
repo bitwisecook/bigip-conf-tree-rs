@@ -27,7 +27,7 @@ fn schema() -> Schema {
             .field(Field::new("members", Form::Parts(Kind::new(MEMBER)))),
         member,
         KindSchema::new("ltm virtual")
-            .field(Field::new("destination", Form::Endpoint))
+            .field(Field::new("destination", Form::Endpoint(vec![])))
             .field(Field::new("default-pool", Form::link("ltm pool")))
             .field(Field::new(
                 "rules",
@@ -359,7 +359,7 @@ fn a_deletion_needs_every_user_gone() {
 #[test]
 fn a_default_that_is_not_stated_still_counts() {
     let schema = Schema::new([KindSchema::new("ltm virtual")
-        .field(Field::new("destination", Form::Endpoint))
+        .field(Field::new("destination", Form::Endpoint(vec![])))
         .field(Field::new("source", Form::Network).omitted("0.0.0.0/0"))
         .field(Field::new("vlans-enabled", Form::Flag).omitted("false"))
         .unique(&["destination", "source", "vlans-enabled"])]);
@@ -810,4 +810,34 @@ fn a_view_keeps_the_facts_of_its_load() {
     assert!(
         !view.same_facts(&View::build("lab", &schema, Coverage::Everything, inputs()).unwrap())
     );
+}
+
+#[test]
+fn a_destination_links_to_its_virtual_address() {
+    let address = "ltm virtual-address";
+    let schema = Schema::new([
+        KindSchema::new(address),
+        KindSchema::new("ltm virtual").field(Field::new(
+            "destination",
+            Form::Endpoint(vec![Kind::new(address)]),
+        )),
+    ]);
+    let inputs = vec![
+        Input::new(address, "/A/2001:db8::10%0"),
+        Input::new("ltm virtual", "/A/v6").word("destination", "/A/[2001:db8::10%0]:any"),
+        Input::new("ltm virtual", "/A/v4").word("destination", "/B/10.0.0.1:443"),
+    ];
+    let view = View::build(
+        "lab",
+        &schema,
+        Coverage::Kinds(std::collections::BTreeSet::new()),
+        inputs,
+    )
+    .unwrap();
+    let get = |name: &str| view.get(&ObjectRef::new("ltm virtual", name)).unwrap();
+    let found = get("/A/v6").link("destination").unwrap();
+    assert_eq!(found.name(), Some("/A/2001:db8::10%0"));
+    // The device makes an address that is not there. The link still names it.
+    let missing = get("/A/v4").link("destination").unwrap_err();
+    assert_eq!(missing.target.as_deref(), Some("/B/10.0.0.1"));
 }
