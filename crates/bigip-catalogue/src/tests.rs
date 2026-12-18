@@ -231,3 +231,33 @@ fn kebab_names() {
     assert_eq!(kebab("ipProtocol"), "ip-protocol");
     assert_eq!(kebab("description"), "description");
 }
+
+#[test]
+fn a_page_of_the_irule_language_is_a_topic_and_not_a_kind() {
+    let topics = "a.html\tltm rule command HTTP cookie\nb.html\tltm rule event HTTP_REQUEST\n\
+                  c.html\tltm rule namespace HTTP\nd.html\tltm pool\n";
+    let catalogue = compile(&[input("t.tsv", Form::TmshTopics, topics)]).unwrap();
+    let kinds: Vec<_> = catalogue.kinds().into_iter().map(|k| k.id).collect();
+    assert_eq!(kinds, ["ltm/pool".into()]);
+    assert!(catalogue.kind("ltm/rule/command/HTTP/cookie").is_none());
+}
+
+#[test]
+fn a_reviewed_pack_can_add_an_alias_to_a_kind_that_it_does_not_review() {
+    let pack = r#"
+[source]
+name = "aliases"
+origin = "a test"
+scope = "public"
+layer = "reviewed"
+
+[[kind]]
+id = "ltm/profile/map-t"
+reviewed = "false"
+aliases = "ltm/profile/mapt"
+"#;
+    let catalogue = compile(&[input("aliases.toml", Form::Pack, pack)]).unwrap();
+    let kind = catalogue.kind("ltm/profile/map-t").unwrap();
+    assert!(!kind.reviewed);
+    assert_eq!(kind.aliases, ["ltm/profile/mapt".into()]);
+}

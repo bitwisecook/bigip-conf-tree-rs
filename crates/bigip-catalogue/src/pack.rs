@@ -20,6 +20,10 @@
 //! form = "text"
 //! rest = "loadBalancingMode"
 //! ```
+//!
+//! A kind of a reviewed pack is reviewed, unless it says `reviewed = "false"`.
+//! Thus a reviewed pack can add a fact, such as `aliases`, to a kind that it
+//! does not review.
 
 use bigip_object::catalogue::Part;
 use toml::{Table, Value};
@@ -194,16 +198,16 @@ fn read_kinds(
 ) -> Result<(), String> {
     for kind in tables(table, "kind")? {
         let id = required(kind, "id", "kind")?;
-        add(
-            Part::Model,
-            "kind",
-            id,
-            "reviewed",
-            &(layer == Layer::Reviewed).to_string(),
-        );
+        // A reviewed pack can add a fact, such as an alias, to a kind that it
+        // does not review: it says `reviewed = false`.
+        let reviewed = match kind.get("reviewed") {
+            Some(value) => text(value)?,
+            None => (layer == Layer::Reviewed).to_string(),
+        };
+        add(Part::Model, "kind", id, "reviewed", &reviewed);
         for (name, value) in kind {
             match name.as_str() {
-                "id" | "field" => {}
+                "id" | "field" | "reviewed" => {}
                 "tmsh" => add(Part::Tmsh, "kind", id, "component", &text(value)?),
                 "rest" => add(Part::Rest, "kind", id, "route", &text(value)?),
                 "tm" => add(Part::Rest, "kind", id, "tm", &text(value)?),

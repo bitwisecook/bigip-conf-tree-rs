@@ -342,9 +342,17 @@ fn tmsh_topics(facts: &mut Facts, input: &Input) -> Result<(), String> {
         let (page, title) = line.split_once('\t').ok_or("a line has no tab")?;
         let id = kind_id(title);
         let capture = Layer::Captured;
+        // A page of the iRule language, such as `ltm rule command HTTP
+        // cookie`, names a command, an event or a namespace, not a kind of
+        // object.
+        let record = if IRULE_PAGES.iter().any(|prefix| title.starts_with(prefix)) {
+            "topic"
+        } else {
+            "kind"
+        };
         facts.add(
             Part::Tmsh,
-            "kind",
+            record,
             &id,
             "component",
             title.trim(),
@@ -353,17 +361,26 @@ fn tmsh_topics(facts: &mut Facts, input: &Input) -> Result<(), String> {
         );
         facts.add(
             Part::Tmsh,
-            "kind",
+            record,
             &id,
             "topic",
             page.trim(),
             capture,
             &input.name,
         );
-        facts.exists(Part::Model, "kind", &id, capture, &input.name);
+        if record == "kind" {
+            facts.exists(Part::Model, "kind", &id, capture, &input.name);
+        }
     }
     Ok(())
 }
+
+/// The titles of the pages of the iRule language in the tmsh manual.
+const IRULE_PAGES: [&str; 3] = [
+    "ltm rule command ",
+    "ltm rule event ",
+    "ltm rule namespace ",
+];
 
 #[derive(Deserialize)]
 struct Routes {
