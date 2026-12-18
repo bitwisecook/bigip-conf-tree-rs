@@ -65,6 +65,8 @@ pub enum Part {
     Cycle,
     /// Evidence for each operation.
     Capabilities,
+    /// What each built-in role can read and change.
+    Roles,
     /// Error codes and their native forms.
     Errors,
     /// The names of each item in each language and host.
@@ -73,7 +75,7 @@ pub enum Part {
 
 impl Part {
     /// Every part, in the order of the file.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Sources,
         Self::Model,
         Self::Tmsh,
@@ -84,6 +86,7 @@ impl Part {
         Self::Adaptor,
         Self::Cycle,
         Self::Capabilities,
+        Self::Roles,
         Self::Errors,
         Self::Bindings,
     ];
@@ -102,6 +105,7 @@ impl Part {
             Self::Adaptor => "adaptor",
             Self::Cycle => "cycle",
             Self::Capabilities => "capabilities",
+            Self::Roles => "roles",
             Self::Errors => "errors",
             Self::Bindings => "bindings",
         }

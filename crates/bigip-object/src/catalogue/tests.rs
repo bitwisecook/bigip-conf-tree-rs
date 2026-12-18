@@ -62,6 +62,9 @@ fn every_part() -> Catalogue {
         .with("driver", "declared")
         .with("version", "21.1.0.4")
         .with("build", "0.0.3"),
+        Record::new(Part::Roles, "grant", "operator#ltm/pool")
+            .with("operations", "set-member-field")
+            .with("fields", "session,state"),
         Record::new(Part::Errors, "error", "bigip.archive.limit").with("class", "exhausted"),
         Record::new(Part::Bindings, "item", "ltm/pool#members").with("python", "members"),
     ])
