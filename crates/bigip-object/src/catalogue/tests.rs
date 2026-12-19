@@ -35,7 +35,7 @@ fn every_part() -> Catalogue {
             .with("tm", "tm:asm:policies:policystate"),
         Record::new(Part::Declared, "class", "Pool").with("kind", "ltm/pool"),
         Record::new(Part::Waf, "entity", "policies").with("route", "/mgmt/tm/asm/policies"),
-        Record::new(Part::Gui, "form", "pem/sfc/metadata-format#create")
+        Record::new(Part::Tmui, "form", "pem/sfc/metadata-format#create")
             .with("page", "pem/sfc/metadata_format/create.jsp")
             .with("button", "finished"),
         Record::new(Part::Tmstat, "table", "pool_member_stat").with("kind", "ltm/pool/members"),

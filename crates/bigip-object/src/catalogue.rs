@@ -59,7 +59,7 @@ pub enum Part {
     Waf,
     /// Pages, forms and fields of the Configuration utility, for the items
     /// that only the GUI writes.
-    Gui,
+    Tmui,
     /// Tables and columns of statistics.
     Tmstat,
     /// Operations, facets and the equivalence of fields across drivers.
@@ -85,7 +85,7 @@ impl Part {
         Self::Rest,
         Self::Declared,
         Self::Waf,
-        Self::Gui,
+        Self::Tmui,
         Self::Tmstat,
         Self::Adaptor,
         Self::Cycle,
@@ -105,7 +105,7 @@ impl Part {
             Self::Rest => "rest",
             Self::Declared => "declared",
             Self::Waf => "waf",
-            Self::Gui => "gui",
+            Self::Tmui => "tmui",
             Self::Tmstat => "tmstat",
             Self::Adaptor => "adaptor",
             Self::Cycle => "cycle",
