@@ -10,6 +10,10 @@
 //! [`read_objects`] gives model input, which is what a driver needs to make a
 //! view. The other calls give the stanzas and settings of text for the few
 //! readers that work on text, such as a search for secrets before a write.
+//!
+//! [`show`] reads the output of tmsh `show`, with `field-fmt` and without it.
+
+pub mod show;
 
 pub use crate::objects::{
     ReadObjects, ReadView, analyse_code, code_names, port_number, quote, read_objects, read_view,
