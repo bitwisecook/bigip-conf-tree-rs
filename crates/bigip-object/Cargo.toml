@@ -12,5 +12,10 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[dependencies]
+csv = "1"
+percent-encoding = "2"
+sha2 = { version = "0.11", default-features = false }
+
 [lints]
 workspace = true

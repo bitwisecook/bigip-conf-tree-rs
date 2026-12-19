@@ -31,12 +31,17 @@ use std::sync::Arc;
 
 use crate::{Field, Form, Kind, KindSchema, Schema};
 
-mod sha256;
-
 /// The SHA-256 digest of `bytes`, as lower-case hex.
 #[must_use]
 pub fn sha256(bytes: &[u8]) -> String {
-    sha256::hex(bytes)
+    use sha2::Digest as _;
+    use std::fmt::Write as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .fold(String::with_capacity(64), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
 }
 
 /// The first line of every compiled catalogue.
@@ -180,25 +185,22 @@ impl Record {
             .collect()
     }
 
-    fn line(&self) -> String {
-        let mut line = format!(
-            "{}\t{}\t{}",
-            self.part,
+    /// The cells of the line of the record.
+    fn cells(&self) -> Vec<String> {
+        let mut cells = vec![
+            self.part.to_string(),
             escape(&self.record),
-            escape(&self.id)
-        );
+            escape(&self.id),
+        ];
         for (name, value) in &self.facts {
-            line.push('\t');
-            line.push_str(&escape(name));
-            line.push('=');
-            line.push_str(&escape(value));
+            cells.push(format!("{}={}", escape(name), escape(value)));
         }
-        line
+        cells
     }
 
-    fn read(line: &str) -> Result<Self, CatalogueError> {
-        let bad = || CatalogueError::Record(line.chars().take(80).collect());
-        let mut cells = line.split('\t');
+    fn read(cells: &csv::StringRecord) -> Result<Self, CatalogueError> {
+        let bad = || CatalogueError::Record(start(cells));
+        let mut cells = cells.iter();
         let part = cells.next().and_then(Part::named).ok_or_else(bad)?;
         let record = unescape(cells.next().ok_or_else(bad)?).ok_or_else(bad)?;
         let id = unescape(cells.next().ok_or_else(bad)?).ok_or_else(bad)?;
@@ -215,6 +217,28 @@ impl Record {
             facts,
         })
     }
+}
+
+/// The start of a line, for an error.
+fn start(cells: &csv::StringRecord) -> String {
+    cells
+        .iter()
+        .collect::<Vec<_>>()
+        .join("\t")
+        .chars()
+        .take(80)
+        .collect()
+}
+
+/// The cells of the records: tab-separated, one record on each line. The
+/// escapes keep tabs and line breaks out of the cells, so no cell is quoted.
+fn reader(text: &str) -> csv::Reader<&[u8]> {
+    csv::ReaderBuilder::new()
+        .delimiter(b'\t')
+        .quoting(false)
+        .has_headers(false)
+        .flexible(true)
+        .from_reader(text.as_bytes())
 }
 
 /// Why a file is not a catalogue.
@@ -254,7 +278,7 @@ impl Catalogue {
     pub fn new(records: impl IntoIterator<Item = Record>) -> Self {
         let mut records: Vec<_> = records.into_iter().collect();
         records.sort();
-        let digest = sha256::hex(body(&records).as_bytes()).into();
+        let digest = sha256(body(&records).as_bytes()).into();
         Self { digest, records }
     }
 
@@ -282,16 +306,17 @@ impl Catalogue {
             .and_then(|line| line.trim_end().strip_prefix("digest sha256:"))
             .ok_or(CatalogueError::Digest)?;
         let rest = lines.collect::<String>();
-        if sha256::hex(rest.as_bytes()) != digest {
+        if sha256(rest.as_bytes()) != digest {
             return Err(CatalogueError::Digest);
         }
         let mut records = Vec::new();
-        for line in rest.lines().filter(|line| !line.is_empty()) {
-            let part = line.split('\t').next().and_then(Part::named);
+        for cells in reader(&rest).records() {
+            let cells = cells.map_err(|error| CatalogueError::Record(error.to_string()))?;
+            let part = cells.get(0).and_then(Part::named);
             if part.is_some_and(|part| parts.contains(&part)) {
-                records.push(Record::read(line)?);
+                records.push(Record::read(&cells)?);
             } else if part.is_none() {
-                return Err(CatalogueError::Record(line.chars().take(80).collect()));
+                return Err(CatalogueError::Record(start(&cells)));
             }
         }
         Ok(Self {
@@ -561,14 +586,27 @@ impl Catalogue {
 }
 
 fn body(records: &[Record]) -> String {
-    let mut text = String::new();
+    let mut writer = csv::WriterBuilder::new()
+        .delimiter(b'\t')
+        .quote_style(csv::QuoteStyle::Never)
+        .terminator(csv::Terminator::Any(b'\n'))
+        .has_headers(false)
+        .flexible(true)
+        .from_writer(Vec::new());
     for record in records {
-        text.push_str(&record.line());
-        text.push('\n');
+        // A write to a vector does not fail.
+        let _ = writer.write_record(record.cells());
     }
-    text
+    writer
+        .into_inner()
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default()
 }
 
+/// A cell escapes the separators of the file, `=` of a fact, and `%` itself,
+/// as percent codes. Other text, such as non-ASCII text, stays as it is, so
+/// the library encoder, which encodes all non-ASCII bytes, does not apply.
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -585,23 +623,10 @@ fn escape(text: &str) -> String {
 }
 
 fn unescape(text: &str) -> Option<String> {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find('%') {
-        out.push_str(&rest[..at]);
-        let code = rest.get(at + 1..at + 3)?;
-        out.push(match code {
-            "25" => '%',
-            "09" => '\t',
-            "0A" => '\n',
-            "0D" => '\r',
-            "3D" => '=',
-            _ => return None,
-        });
-        rest = &rest[at + 3..];
-    }
-    out.push_str(rest);
-    Some(out)
+    percent_encoding::percent_decode_str(text)
+        .decode_utf8()
+        .ok()
+        .map(std::borrow::Cow::into_owned)
 }
 
 /// A kind, with the facts of the model, tmsh and REST parts.

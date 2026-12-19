@@ -352,12 +352,21 @@ pub(crate) fn kebab(name: &str) -> String {
 }
 
 fn tmsh_topics(facts: &mut Facts, input: &Input) -> Result<(), String> {
-    let text = std::str::from_utf8(&input.bytes).map_err(|e| e.to_string())?;
-    for line in text
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-    {
-        let (page, title) = line.split_once('\t').ok_or("a line has no tab")?;
+    let mut lines = csv::ReaderBuilder::new()
+        .delimiter(b'\t')
+        .quoting(false)
+        .comment(Some(b'#'))
+        .has_headers(false)
+        .flexible(true)
+        .from_reader(&input.bytes[..]);
+    for cells in lines.records() {
+        let cells = cells.map_err(|e| e.to_string())?;
+        if cells.iter().all(|cell| cell.trim().is_empty()) {
+            continue;
+        }
+        let (Some(page), Some(title), None) = (cells.get(0), cells.get(1), cells.get(2)) else {
+            return Err("a line does not have two cells".into());
+        };
         let id = kind_id(title);
         let capture = Layer::Captured;
         // A page of the iRule language, such as `ltm rule command HTTP
