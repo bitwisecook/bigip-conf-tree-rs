@@ -86,6 +86,28 @@ mod tests {
     }
 
     #[test]
+    fn the_acme_challenge_parses_and_writes_back() {
+        use crate::canonical::Canon;
+        let cfg = parse_bigip_conf(
+            "ltm virtual /Common/vs {
+                destination /Common/192.0.2.1:80
+                acmev2-challenge enabled
+            }",
+            "Common",
+        );
+        let object = cfg
+            .objects
+            .iter()
+            .find_map(|placed| match &placed.object {
+                ModelObject::VirtualServer(virtual_server) => Some(virtual_server),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(object.acmev2_challenge, "enabled");
+        assert_eq!(object.canon_fields()["acmev2_challenge"], "enabled");
+    }
+
+    #[test]
     fn typed_virtual_projection_keeps_absent_and_invalid_fields_distinct() {
         let mut object = BigipVirtualServer {
             full_path: "/Tenant/Apps/frontend".into(),

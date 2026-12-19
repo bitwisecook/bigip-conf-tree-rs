@@ -778,6 +778,29 @@ mod tests {
     }
 
     #[test]
+    fn the_acme_challenge_of_a_virtual_reads_and_writes_back() {
+        let line = "acmev2-challenge enabled";
+        let text = format!(
+            "ltm virtual-address /A/10.0.0.1 {{ }}\nltm virtual /A/vs {{\n    destination /A/10.0.0.1:80\n    {line}\n}}\n"
+        );
+        let read = read_view("lab", &[("bigip.conf", &text)]).unwrap();
+        assert!(read.complete);
+        let kind = Kind::new("ltm virtual");
+        let schema = read.view.schema();
+        let field = schema.get(&kind).unwrap().get("acmev2-challenge").unwrap();
+        assert_eq!(&*field.tmsh, "acmev2-challenge");
+        assert_eq!(&*field.rest, "acmev2Challenge");
+        assert_eq!(field.form, Form::Text);
+        let words: Vec<&str> = field.keywords.iter().map(AsRef::as_ref).collect();
+        assert_eq!(words, ["enabled", "disabled"]);
+        assert_eq!(field.omitted.as_deref(), Some("disabled"));
+        let server = read.view.of_kind(&kind).next().unwrap();
+        let value = server.value("acmev2-challenge").unwrap().to_string();
+        assert_eq!(value, "enabled");
+        assert_eq!(format!("{} {}", field.tmsh, quote(&value)), line);
+    }
+
+    #[test]
     fn text_that_was_not_understood_proves_nothing() {
         for source in ["ltm pool /A/p {\n", "stray words\nltm pool /A/p { }\n"] {
             assert!(!read_objects(source, "/Common", &schema()).complete);

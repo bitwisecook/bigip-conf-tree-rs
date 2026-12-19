@@ -2190,6 +2190,7 @@ pub fn parse_bigip_virtual_server(
         crate::parser::scalar::get_str(&props, "service-down-immediate-action");
     obj.source_port = crate::parser::scalar::get_str(&props, "source-port");
     obj.serverssl_use_sni = crate::parser::scalar::get_str(&props, "serverssl-use-sni");
+    obj.acmev2_challenge = crate::parser::scalar::get_str(&props, "acmev2-challenge");
     obj.rate_class = crate::parser::scalar::get_str(&props, "rate-class");
     obj.per_flow_request_access_policy =
         crate::parser::scalar::get_str(&props, "per-flow-request-access-policy");

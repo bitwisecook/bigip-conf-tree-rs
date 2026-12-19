@@ -1295,6 +1295,8 @@ pub struct BigipVirtualServer {
     pub source_port: String,
     /// `serverssl_use_sni`
     pub serverssl_use_sni: String,
+    /// `acmev2_challenge`
+    pub acmev2_challenge: String,
     /// `rate_class`
     pub rate_class: String,
     /// `per_flow_request_access_policy`

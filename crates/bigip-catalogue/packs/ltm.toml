@@ -89,6 +89,15 @@ to = ["ltm/traffic-matching-criteria"]
 rest = "trafficMatchingCriteria"
 display = "Traffic matching criteria"
 
+# The Configuration utility shows this setting as the ACME HTTP-01 checkbox.
+[[kind.field]]
+name = "acmev2-challenge"
+form = "text"
+keywords = ["enabled", "disabled"]
+default = "disabled"
+rest = "acmev2Challenge"
+display = "ACME HTTP-01 challenge"
+
 [[kind]]
 id = "ltm/pool"
 display = "Pool"

@@ -4463,6 +4463,10 @@ impl crate::canonical::Canon for BigipVirtualServer {
             serde_json::Value::String(self.serverssl_use_sni.clone()),
         );
         o.insert(
+            "acmev2_challenge".to_owned(),
+            serde_json::Value::String(self.acmev2_challenge.clone()),
+        );
+        o.insert(
             "rate_class".to_owned(),
             serde_json::Value::String(self.rate_class.clone()),
         );
