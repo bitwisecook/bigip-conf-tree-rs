@@ -34,6 +34,7 @@
 pub mod catalogue;
 mod draft;
 pub mod graph;
+mod identity;
 mod input;
 mod kind;
 pub mod name;
@@ -46,6 +47,7 @@ mod view;
 
 pub use draft::{Draft, EditError, Entry, Refusal, User};
 pub use graph::Via;
+pub use identity::ObjectId;
 pub use input::{CodeName, Input, Span};
 pub use kind::{Kind, ObjectRef};
 pub use observation::{Activation, Applier, Observation, Presence, Provenance, Unapplied};
