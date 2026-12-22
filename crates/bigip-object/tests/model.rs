@@ -101,6 +101,37 @@ fn links_lead_to_objects_and_back() {
 }
 
 #[test]
+fn a_bare_name_leads_to_an_object_that_is_in_no_partition() {
+    let interfaces = Form::Links(vec![Kind::new("net interface")]);
+    let schema = Schema::new([
+        KindSchema::new("net interface"),
+        KindSchema::new("net trunk").field(Field::new("interfaces", interfaces)),
+    ]);
+    let trunk = |name| Input::new("net trunk", name).list("interfaces", ["1.1"]);
+    let inputs = |foldered: Option<&str>| {
+        let others = foldered.map(|name| Input::new("net interface", name));
+        [Input::new("net interface", "1.1"), trunk("/A/uplink")]
+            .into_iter()
+            .chain([trunk("bare"), Input::new("ltm pool", "1.1")])
+            .chain(others)
+            .collect::<Vec<_>>()
+    };
+    let view = View::build("lab", &schema, Coverage::Everything, inputs(None)).unwrap();
+    let interface = get(&view, "net interface", "1.1");
+    for name in ["/A/uplink", "bare"] {
+        let trunk = get(&view, "net trunk", name);
+        assert_eq!(trunk.link("interfaces").unwrap(), interface, "{name}");
+    }
+    assert_eq!(interface.used_by().count(), 2);
+    // A name in a folder still comes first.
+    let inputs = inputs(Some("/A/1.1"));
+    let view = View::build("lab", &schema, Coverage::Everything, inputs).unwrap();
+    let trunk = get(&view, "net trunk", "/A/uplink");
+    let first = get(&view, "net interface", "/A/1.1");
+    assert_eq!(trunk.link("interfaces").unwrap(), first);
+}
+
+#[test]
 fn a_link_that_fails_says_why() {
     let view = view();
     let broken = get(&view, "ltm virtual", "/A/broken");

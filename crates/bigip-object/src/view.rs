@@ -798,8 +798,10 @@ impl<'n> Names<'n> {
     /// The only place where a name becomes an object.
     fn resolve(&self, text: &str, within: &str, kinds: &[Kind]) -> Target<NodeId> {
         let names = candidates(text, within);
-        for name in &names {
-            for (kind, id) in self.0.get(name.as_str()).into_iter().flatten() {
+        // An object in no partition, such as `net interface 1.1`, has a bare
+        // name. It comes last, so a name in a folder still wins.
+        for name in names.iter().map(String::as_str).chain([text]) {
+            for (kind, id) in self.0.get(name).into_iter().flatten() {
                 if kinds.iter().any(|wanted| kind.is(wanted)) {
                     return Target::Object(*id);
                 }
