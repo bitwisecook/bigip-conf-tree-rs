@@ -12,7 +12,7 @@ use std::{
 
 use bigip_object::{
     BuildError, CodeName, Coverage, Field, Form, Input, Kind, KindSchema, Schema, Span, View,
-    unescape,
+    escape, is_verbatim, unescape,
 };
 
 use crate::parser::{
@@ -315,7 +315,12 @@ fn read_body(
                 input.words.insert(name.into(), port_number(&value).into());
             }
             _ => {
-                input.words.insert(name.into(), plain(value).into());
+                let value = if is_verbatim(&input.kind, name) {
+                    unquote(value).to_owned()
+                } else {
+                    plain(value)
+                };
+                input.words.insert(name.into(), value.into());
             }
         }
     }
@@ -398,14 +403,54 @@ fn plain(value: &str) -> String {
 /// the removal of a value.
 #[must_use]
 pub fn quote(word: &str) -> std::borrow::Cow<'_, str> {
-    let plain = !word.is_empty()
-        && word
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_-./:%,+=@".contains(&byte));
-    if plain {
+    if needs_no_quotes(word) {
         return word.into();
     }
     format!("\"{}\"", word.replace('\\', "\\\\").replace('"', "\\\"")).into()
+}
+
+/// The text of a field with the quotes of tmsh, if it needs them, so that the
+/// reader gives the same value back. Unlike [`quote`], it keeps the
+/// backslashes of a field that [`keeps_backslashes`]. In such a field, a
+/// double quote needs a backslash before it, and a backslash at the end needs
+/// another: see [`is_quotable`].
+#[must_use]
+pub fn quote_field<'t>(kind: &str, field: &str, text: &'t str) -> std::borrow::Cow<'t, str> {
+    if needs_no_quotes(text) {
+        text.into()
+    } else if keeps_backslashes(kind, field) {
+        format!("\"{text}\"").into()
+    } else {
+        format!("\"{}\"", escape(text)).into()
+    }
+}
+
+/// Whether the device keeps the text of a field as it was sent: see
+/// [`is_verbatim`].
+#[must_use]
+pub fn keeps_backslashes(kind: &str, field: &str) -> bool {
+    is_verbatim(&Kind::new(kind), field)
+}
+
+/// Whether text can go between double quotes as it is: it has no double quote
+/// that could end them.
+#[must_use]
+pub fn is_quotable(text: &str) -> bool {
+    let mut escaped = false;
+    for c in text.chars() {
+        if c == '"' && !escaped {
+            return false;
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    !escaped
+}
+
+fn needs_no_quotes(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-./:%,+=@".contains(&byte))
 }
 
 #[cfg(test)]
@@ -473,6 +518,46 @@ mod tests {
         assert_eq!(quote("a b"), "\"a b\"");
         assert_eq!(quote(""), "\"\"");
         assert_eq!(quote("say \"hi\""), "\"say \\\"hi\\\"\"");
+    }
+
+    /// The forms are from tmsh of 21.1.0.4.
+    #[test]
+    fn the_text_of_a_field_is_the_same_after_a_write_and_a_read() {
+        let monitor = Kind::new("ltm monitor http");
+        let pool = Kind::new("ltm pool");
+        let value = |kind: &Kind, field: &str, stored: &str| {
+            let known = KindSchema::new(kind.as_str()).field(Field::new(field, Form::Text));
+            let text = format!("{} /A/x {{\n    {field} {stored}\n}}\n", kind.as_str());
+            let read = read_objects(&text, "/", &Schema::new([known]));
+            read.inputs[0].words[field].to_string()
+        };
+        for text in [
+            r"GET /\r\n",
+            r"GET /\\r\\n",
+            r"a\d+",
+            "a?b",
+            r"a\?b",
+            r#"a\"b"#,
+            r"end\\",
+        ] {
+            assert!(is_quotable(text), "{text}");
+            let sent = quote_field(monitor.as_str(), "send", text);
+            assert_eq!(sent, format!("\"{text}\""));
+            assert_eq!(value(&monitor, "send", &sent), text);
+        }
+        assert!(!is_quotable("a\"b") && !is_quotable(r"end\") && !is_quotable(r#"a\\"b"#));
+        for (text, sent, stored) in [
+            (r"GET /\r\n", r#""GET /\r\n""#, r#""GET /\\r\\n""#),
+            (r"a\d+", r#""a\d+""#, r"a\\d+"),
+            (r"a\\d+", r#""a\\\\d+""#, r"a\\\\d+"),
+            ("a?b", r#""a?b""#, r"a\?b"),
+            (r"a\?b", r#""a\\?b""#, r"a\\\?b"),
+            (r"end\", r#""end\\""#, r"end\\"),
+        ] {
+            assert_eq!(quote_field(pool.as_str(), "description", text), sent);
+            assert_eq!(value(&pool, "description", sent), text);
+            assert_eq!(value(&pool, "description", stored), text);
+        }
     }
 
     #[test]

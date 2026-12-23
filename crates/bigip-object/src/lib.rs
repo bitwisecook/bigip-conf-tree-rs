@@ -53,7 +53,7 @@ pub use kind::{Kind, ObjectRef};
 pub use observation::{Activation, Applier, Observation, Presence, Provenance, Unapplied};
 pub use schema::{Field, Form, KindSchema, Schema};
 pub use state::{FieldState, Origin, UnreadReason};
-pub use value::{Address, Endpoint, Prefix, Value, unescape};
+pub use value::{Address, Endpoint, Prefix, Value, escape, is_verbatim, unescape};
 pub use view::{
     BuildError, Collection, Coverage, Direction, FieldTest, Handle, Hop, LinkError, LinkTest,
     Linked, Object, Query, Reached, Reason, Shared, SourceDifference, Use, View,

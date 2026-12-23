@@ -3,7 +3,7 @@
 
 use std::{fmt, net::IpAddr, net::Ipv4Addr, net::Ipv6Addr, str::FromStr};
 
-use crate::name::split_port;
+use crate::{Kind, name::split_port};
 
 /// Text as it was meant. `tmsh`, saved configurations and REST all write a
 /// quotation mark, a question mark or a backslash with a backslash before it.
@@ -21,6 +21,42 @@ pub fn unescape(written: &str) -> String {
         }
     }
     text
+}
+
+/// Text as a write gives it, the inverse of [`unescape`]. One backslash
+/// before another character stays as it is: the device gives it the same
+/// meaning in each field, with or without a second one.
+#[must_use]
+pub fn escape(text: &str) -> String {
+    let mut written = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(['\\', '"']) {
+        written.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let run = rest.len() - rest.trim_start_matches('\\').len();
+        let next = rest[run..].chars().next();
+        let alone = run == 1 && !matches!(next, None | Some('"' | '?'));
+        let count = if alone { 1 } else { 2 * run };
+        written.extend(std::iter::repeat_n('\\', count));
+        rest = &rest[run..];
+        if next == Some('"') {
+            written.push_str("\\\"");
+            rest = &rest[1..];
+        }
+    }
+    written.push_str(rest);
+    written
+}
+
+/// Whether the device keeps the text of a field as it was sent, so its
+/// backslashes belong to the value: the text that a monitor sends and expects.
+/// BIG-IP 21.1.0.4 keeps `\r` there as `\r`, and in a description as `\\r`.
+#[must_use]
+pub fn is_verbatim(kind: &Kind, field: &str) -> bool {
+    matches!(field, "send" | "recv" | "recv-disable")
+        && ["ltm monitor *", "gtm monitor *"]
+            .iter()
+            .any(|family| kind.is(&Kind::new(family)))
 }
 
 /// An IP address and the route domain written with it.
