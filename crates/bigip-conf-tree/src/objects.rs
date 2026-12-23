@@ -15,6 +15,7 @@ use bigip_object::{
     escape, is_verbatim, unescape,
 };
 
+use crate::merge::merge_definitions;
 use crate::parser::{
     header::{ObjectTypeIndex, parse_generic_header},
     helpers::{parse_list_block, parse_property_occurrences, scan_blocks, unquote},
@@ -23,7 +24,8 @@ use crate::parser::{
 /// What one piece of configuration text holds.
 #[derive(Debug)]
 pub struct ReadObjects {
-    /// Every object found.
+    /// Every object found. An object that the text defines more than once has
+    /// one record, or is ambiguous: see [`merge_definitions`].
     pub inputs: Vec<Input>,
     /// Whether all of the text was understood. If not, an object may be missing,
     /// so nothing can be proved from what is absent.
@@ -37,6 +39,13 @@ pub struct ReadObjects {
 /// current folder: after `cd /`, it writes `Tenant/pool` for `/Tenant/pool`.
 #[must_use]
 pub fn read_objects(source: &str, folder: &str, schema: &Schema) -> ReadObjects {
+    let mut read = read_definitions(source, folder, schema);
+    read.inputs = merge_definitions(read.inputs, schema);
+    read
+}
+
+/// As [`read_objects`], with one record for each definition.
+pub(crate) fn read_definitions(source: &str, folder: &str, schema: &Schema) -> ReadObjects {
     static TYPES: OnceLock<ObjectTypeIndex> = OnceLock::new();
     let types =
         TYPES.get_or_init(|| ObjectTypeIndex::build(tcl_registry::bigip::default_registry()));
@@ -94,11 +103,12 @@ pub struct ReadView {
     pub complete: bool,
 }
 
-/// Read configuration files, as `(file, text)`, into one view with the model
-/// schema of the catalogue.
+/// Read configuration files, as `(file, text)` in the order in which BIG-IP
+/// loads them, into one view with the model schema of the catalogue.
 ///
 /// # Errors
-/// Refuses two objects with the same kind and name in a described kind.
+/// Refuses an object of a described kind with two definitions that
+/// [`merge_definitions`] does not merge.
 pub fn read_view(authority: &str, files: &[(&str, &str)]) -> Result<ReadView, BuildError> {
     let schema = crate::ltm::schema();
     let mut inputs = vec![];
@@ -113,6 +123,7 @@ pub fn read_view(authority: &str, files: &[(&str, &str)]) -> Result<ReadView, Bu
     } else {
         Coverage::Kinds(BTreeSet::new())
     };
+    let inputs = merge_definitions(inputs, &schema);
     let view = View::build(authority, &schema, coverage, inputs)?;
     Ok(ReadView { view, complete })
 }

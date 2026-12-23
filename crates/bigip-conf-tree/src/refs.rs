@@ -120,14 +120,12 @@ pub fn references_at(
 /// an object whose identifier equals `token`. Used to drop the declaration
 /// occurrences for "references only" requests.
 fn declaration_line_spans(source: &str, token: &str) -> Vec<(u32, u32)> {
-    let Ok(read) = crate::objects::read_view("", &[("", source)]) else {
-        return Vec::new();
-    };
+    let read = crate::objects::read_definitions(source, "/Common", &crate::ltm::schema());
     let lines = LineIndex::new(source);
-    read.view
-        .objects()
-        .filter(|object| object.name() == Some(token))
-        .filter_map(bigip_object::Object::span)
+    read.inputs
+        .iter()
+        .filter(|object| object.name.as_deref() == Some(token))
+        .filter_map(|object| object.span.as_ref())
         .map(|span| {
             let range = Range::from_offsets(source, &lines, span.start, span.end.saturating_sub(1));
             (range.start.line, range.end.line)

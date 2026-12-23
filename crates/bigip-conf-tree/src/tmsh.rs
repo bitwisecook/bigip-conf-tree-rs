@@ -15,6 +15,7 @@
 
 pub mod show;
 
+pub use crate::merge::merge_definitions;
 pub use crate::objects::{
     ReadObjects, ReadView, analyse_code, code_names, port_number, quote, read_objects, read_view,
 };

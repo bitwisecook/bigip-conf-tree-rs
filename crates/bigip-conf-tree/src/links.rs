@@ -16,13 +16,13 @@
 //!
 //! Targets are in the same file only.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use bigip_object::{Object, ObjectRef, Via, View, name::candidates_in_code};
+use bigip_object::{Kind, Object, ObjectRef, Via, View, name::candidates_in_code};
 use tcl_irules::extract_irules_object_references;
 use tcl_lexer::LineIndex;
 
-use crate::objects::{code_kinds, irules_commands, read_view};
+use crate::objects::{code_kinds, irules_commands, read_definitions, read_view};
 use crate::range::Range;
 
 /// A BIG-IP document link: a source [`Range`] (inclusive end, UTF-16 columns)
@@ -52,8 +52,27 @@ pub fn document_links(source: &str) -> Vec<BigipLink> {
     };
     let lines = LineIndex::new(source);
     let mut out = Vec::new();
-    for object in read.view.objects() {
-        let Some(span) = object.span() else {
+    // Kinds without a schema are not merged, so their place tells them apart.
+    let schema = read.view.schema();
+    let place = |kind: &Kind, name: Option<&str>, start: usize| {
+        let start = if schema.get(kind).is_some() { 0 } else { start };
+        (kind.clone(), name.map(str::to_owned), start)
+    };
+    let objects: BTreeMap<_, _> = read
+        .view
+        .objects()
+        .filter_map(|object| {
+            let start = object.span()?.start;
+            Some((place(object.kind(), object.name(), start), object))
+        })
+        .collect();
+    // The view has one place for each object, and each definition has links.
+    for definition in read_definitions(source, "/Common", schema).inputs {
+        let Some(span) = definition.span else {
+            continue;
+        };
+        let key = place(&definition.kind, definition.name.as_deref(), span.start);
+        let Some(&object) = objects.get(&key) else {
             continue;
         };
         let stanza = &source[span.start..span.end];
@@ -193,6 +212,18 @@ fn word(text: &str, name: &str, used: &BTreeSet<usize>) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_definition_of_an_object_has_links() {
+        let source = "ltm pool /P/p { }\nltm monitor http /P/m { }\nltm node /P/n { }\n\
+            ltm pool /P/p {\n    monitor /P/m\n}\nltm pool /P/p {\n    members {\n        /P/n:80 { }\n    }\n}\n\
+            ltm virtual /P/v {\n    pool /P/p\n}\n";
+        let links: Vec<_> = document_links(source)
+            .iter()
+            .map(|link| (link.range.start.line, link.target_line))
+            .collect();
+        assert_eq!(links, [(4, Some(1)), (12, Some(0))]);
+    }
 
     #[test]
     fn irule_body_pool_ref_emits_resolved_link() {

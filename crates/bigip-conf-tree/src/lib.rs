@@ -10,6 +10,7 @@ pub mod canonical;
 pub mod jsonfmt;
 pub mod links;
 pub mod ltm;
+pub mod merge;
 pub mod model;
 pub mod names;
 pub mod objects;
