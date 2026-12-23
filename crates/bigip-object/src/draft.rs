@@ -191,6 +191,7 @@ pub struct Draft {
     changed: BTreeMap<NodeId, Node>,
     removed: BTreeSet<NodeId>,
     reviewed: BTreeSet<NodeId>,
+    given: BTreeSet<(NodeId, Arc<str>)>,
     next: usize,
 }
 
@@ -216,6 +217,7 @@ impl Draft {
             changed: BTreeMap::new(),
             removed: BTreeSet::new(),
             reviewed: BTreeSet::new(),
+            given: BTreeSet::new(),
             next: view.len(),
         }
     }
@@ -397,6 +399,7 @@ impl Draft {
             });
         }
         let name = known.name.clone();
+        self.given.insert((id, name.clone()));
         self.edit(id).values.insert(name, value);
         Ok(())
     }
@@ -441,11 +444,19 @@ impl Draft {
         let known = self.field(id, field)?;
         self.check_not_name(id, known)?;
         let name = known.name.clone();
+        self.given.remove(&(id, name.clone()));
         let node = self.edit(id);
         node.values.remove(&name);
         node.links
             .retain(|link| link.field != name || link.via != Via::Field);
         Ok(())
+    }
+
+    /// Whether [`set`](Self::set) gave the field its value. A new object also has
+    /// the defaults of its kind, which nobody gave.
+    #[must_use]
+    pub fn is_given(&self, id: NodeId, field: &str) -> bool {
+        self.given.contains(&(id, field.into()))
     }
 
     /// Record that a person has read an object's code and undescribed fields,

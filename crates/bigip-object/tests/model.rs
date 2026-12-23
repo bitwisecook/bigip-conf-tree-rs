@@ -4,7 +4,7 @@
 //! Views and drafts of a small invented configuration.
 
 use bigip_object::{
-    BuildError, Coverage, EditError, Endpoint, Field, Form, Handle, Input, Kind, KindSchema,
+    BuildError, Coverage, Draft, EditError, Endpoint, Field, Form, Handle, Input, Kind, KindSchema,
     Object, ObjectRef, Reason, Refusal, Schema, Value, Via, View,
     graph::{Graph, NodeId},
 };
@@ -416,6 +416,23 @@ fn a_default_that_is_not_stated_still_counts() {
     assert!(conflicts(Some("0.0.0.0/0"), Some(false)));
     assert!(!conflicts(Some("10.0.0.0%5/8"), None));
     assert!(!conflicts(None, Some(true)));
+}
+
+#[test]
+fn a_draft_knows_which_values_a_program_gave() {
+    let schema = Schema::new([KindSchema::new("ltm pool")
+        .field(Field::new("description", Form::Text))
+        .field(Field::new("slow-ramp-time", Form::Integer).omitted("10"))]);
+    let view = View::build("lab", &schema, Coverage::Everything, vec![]).unwrap();
+    let mut draft = view.draft();
+    let pool = draft.add("ltm pool", "/A/blue").unwrap();
+    let id = *draft.ids().last().unwrap();
+    let given = |draft: &Draft| draft.is_given(id, "slow-ramp-time");
+    assert!(!given(&draft));
+    draft.set(&pool, "slow-ramp-time", 10).unwrap();
+    assert!(given(&draft) && !draft.is_given(id, "description"));
+    draft.clear(&pool, "slow-ramp-time").unwrap();
+    assert!(!given(&draft));
 }
 
 #[test]
