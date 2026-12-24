@@ -849,14 +849,22 @@ impl<'n> Names<'n> {
         let empty = KindSchema::new(input.kind.as_str());
         let known = schema.get(&input.kind).unwrap_or(&empty);
         if let (Some(field), Name::Given(text)) = (&known.named_after, &name)
-            && let Some((first, port)) = split_port(text)
             && let Some(form) = known.get(field).map(|field| &field.form)
         {
-            let target = self.resolve(first, within, form.targets());
-            if let Target::Object(object) = target {
-                let port = port.into();
-                name = Name::WithPort { object, port };
-            }
+            // An entry such as a profile of a virtual server has the whole name
+            // of its target. A pool member has the name of its node and a port.
+            let whole = self.resolve(text, within, form.targets());
+            let target = match split_port(text) {
+                Some((first, port)) if matches!(whole, Target::Missing { .. }) => {
+                    let target = self.resolve(first, within, form.targets());
+                    if let Target::Object(object) = target {
+                        let port = port.into();
+                        name = Name::WithPort { object, port };
+                    }
+                    target
+                }
+                _ => whole,
+            };
             links.push(Link {
                 field: field.clone(),
                 target,

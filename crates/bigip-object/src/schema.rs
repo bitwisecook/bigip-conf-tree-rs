@@ -210,7 +210,8 @@ pub struct KindSchema {
     pub kind: Kind,
     /// Its fields, in the order to show them.
     pub fields: Vec<Field>,
-    /// The link whose target's name, with a port, forms this object's name.
+    /// The link whose target's name forms this object's name, with a port for a
+    /// pool member.
     pub named_after: Option<Arc<str>>,
     /// Fields that cannot all be equal on two objects. An object of a kind with
     /// any cannot be copied under another name.

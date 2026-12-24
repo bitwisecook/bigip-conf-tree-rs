@@ -42,6 +42,9 @@ pub struct Input {
     /// The fields that the source does not give, such as a field that the
     /// device sets, in a saved configuration. Their state is unread.
     pub not_given: BTreeSet<Box<str>>,
+    /// The fields that the source has but could not read, with the reason, such
+    /// as the public key of a key that has a passphrase.
+    pub failed: BTreeMap<Box<str>, Box<str>>,
 }
 
 /// A name that a command in code gives.
@@ -82,6 +85,7 @@ impl Input {
             code_names: None,
             span: None,
             not_given: BTreeSet::new(),
+            failed: BTreeMap::new(),
         }
     }
 

@@ -889,3 +889,47 @@ fn a_destination_links_to_its_virtual_address() {
     let missing = get("/A/v4").link("destination").unwrap_err();
     assert_eq!(missing.target.as_deref(), Some("/B/10.0.0.1"));
 }
+
+#[test]
+fn an_entry_with_the_whole_name_of_its_target_links_to_it() {
+    let mut entry = KindSchema::new("ltm virtual profiles")
+        .field(Field::new("profile", Form::link("ltm profile *")));
+    entry.named_after = Some("profile".into());
+    let schema = Schema::new([entry]);
+    let server = Input::new("ltm virtual", "/A/checkout")
+        .part(Input::new("ltm virtual profiles", "/A/tls"))
+        .part(Input::new("ltm virtual profiles", "/A/odd:1"))
+        .part(Input::new("ltm virtual profiles", "/A/gone"));
+    let view = View::build(
+        "east",
+        &schema,
+        Coverage::Kinds([Kind::new("ltm profile *")].into()),
+        vec![
+            server,
+            Input::new("ltm profile client-ssl", "/A/tls"),
+            Input::new("ltm profile http", "/A/odd:1"),
+            // A monitor can have the name of a profile.
+            Input::new("ltm monitor http", "/A/gone"),
+        ],
+    )
+    .unwrap();
+    let server = view
+        .get(&ObjectRef::new("ltm virtual", "/A/checkout"))
+        .unwrap();
+    let mut found: Vec<_> = server
+        .parts()
+        .map(|entry| match entry.link("profile") {
+            Ok(profile) => profile.to_string(),
+            Err(error) => error.reason.to_string(),
+        })
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "ltm profile client-ssl /A/tls",
+            "ltm profile http /A/odd:1",
+            "not found"
+        ]
+    );
+}
