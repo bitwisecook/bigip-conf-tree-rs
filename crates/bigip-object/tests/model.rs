@@ -861,6 +861,35 @@ fn a_view_keeps_the_facts_of_its_load() {
 }
 
 #[test]
+fn settings_without_a_name_have_the_facts_of_their_load() {
+    use bigip_object::{Observation, Provenance};
+    let kind = "sys dns";
+    let schema = Schema::new([KindSchema::new(kind)]);
+    let provenance = Provenance {
+        source: "rest".into(),
+        revision: None,
+        complete: true,
+    };
+    // A load gives them an empty name, and an object has no name.
+    let key = ObjectRef::new(kind, "");
+    let observed = Observation::present("lab", key.clone(), provenance);
+    let view = View::build(
+        "lab",
+        &schema,
+        Coverage::Everything,
+        vec![Input::new(kind, "")],
+    )
+    .unwrap()
+    .observed([observed.clone()]);
+    let object = view.objects().next().unwrap();
+    assert_eq!(object.name(), None);
+    assert_eq!(object.observation(), Some(&observed));
+    assert_eq!(view.get(&key), Some(object));
+    assert_eq!(view.get(object.reference()), Some(object));
+    assert!(view.get(&ObjectRef::new("sys ntp", "")).is_none());
+}
+
+#[test]
 fn a_destination_links_to_its_virtual_address() {
     let address = "ltm virtual-address";
     let schema = Schema::new([
@@ -1091,4 +1120,32 @@ fn a_draft_takes_the_words_of_a_field_beside_its_form() {
         Some("/A/web")
     );
     assert_eq!(entry.value("pool"), None);
+}
+
+/// The device deletes an object with the application service that made it.
+#[test]
+fn an_object_of_an_application_service_does_not_hold_it() {
+    let schema = Schema::new([
+        KindSchema::new("sys application service"),
+        KindSchema::new("ltm pool")
+            .field(Field::new(
+                "app-service",
+                Form::link("sys application service"),
+            ))
+            .field(Field::new("notes", Form::link("sys application service"))),
+    ]);
+    let service = "/A/shop.app/shop";
+    for (field, held) in [("app-service", false), ("notes", true)] {
+        let inputs = vec![
+            Input::new("sys application service", service),
+            Input::new("ltm pool", "/A/shop.app/web").word(field, service),
+        ];
+        let view = View::build("east", &schema, Coverage::Everything, inputs).unwrap();
+        let key = ObjectRef::new("sys application service", service);
+        let service = view.get(&key).unwrap();
+        assert_eq!(service.used_by().count(), 1);
+        let mut draft = view.draft();
+        draft.delete(service).unwrap();
+        assert_eq!(draft.check().is_err(), held, "{field}");
+    }
 }

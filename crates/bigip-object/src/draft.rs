@@ -513,6 +513,7 @@ impl Draft {
             let (fields, text): (Vec<_>, Vec<_>) = self
                 .links_to(id)
                 .into_iter()
+                .filter(|(_, link)| link.via != Via::Field || *link.field != *crate::schema::OWNER)
                 .partition(|(_, link)| link.via == Via::Field);
             let users = |found: Vec<(NodeId, &Link)>| -> Vec<_> {
                 let user = |(user, link): (NodeId, &Link)| User {

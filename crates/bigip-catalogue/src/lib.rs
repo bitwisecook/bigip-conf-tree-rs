@@ -575,11 +575,19 @@ fn rest_properties(facts: &mut Facts, input: &Input) -> Result<(), String> {
                 continue;
             }
             let field = format!("{id}#{}", kebab(rest));
-            let form = match (kind.as_str(), to) {
-                (_, Some(_)) => "links",
-                ("integer" | "uint64", _) => "integer",
-                ("boolean", _) => "flag",
-                ("array_structure", _) => "structure",
+            // A common property that names its object in each kind. The partition
+            // is that of the object, so it has no default of its own.
+            let common = match rest {
+                "appService" => Some("sys/application/service"),
+                "tmPartition" => Some("auth/partition"),
+                _ => None,
+            };
+            let form = match (kind.as_str(), to, common) {
+                (_, _, Some(_)) => "link",
+                (_, Some(_), _) => "links",
+                ("integer" | "uint64", ..) => "integer",
+                ("boolean", ..) => "flag",
+                ("array_structure", ..) => "structure",
                 _ => "text",
             };
             let mut fact = |fact: &str, value: &str| {
@@ -587,10 +595,10 @@ fn rest_properties(facts: &mut Facts, input: &Input) -> Result<(), String> {
             };
             fact("form", form);
             fact("order", &format!("{:05}", 1000 + order));
-            if let Some(to) = to {
+            if let Some(to) = to.or(common) {
                 fact("to", to);
             }
-            if !default.is_empty() {
+            if !default.is_empty() && common.is_none() {
                 fact("default", default);
             }
             if required == "required" {
