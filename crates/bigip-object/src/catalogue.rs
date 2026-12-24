@@ -420,6 +420,7 @@ impl Catalogue {
             named_after: fact("named-after"),
             unique: model.map_or_else(Vec::new, |m| m.list("unique")),
             supplied: model.is_some_and(|m| m.flag("supplied")),
+            supplied_names: model.map_or_else(Vec::new, |m| m.list("supplied-names")),
             tmsh: tmsh.and_then(|t| t.get("component")).map(Into::into),
             rest: rest.and_then(|r| r.get("route")).map(Into::into),
             tm: rest.and_then(|r| r.get("tm")).map(Into::into),
@@ -481,6 +482,12 @@ impl Catalogue {
             .filter(|kind| kind.supplied)
             .map(|kind| Kind::new(&kind.id))
             .collect();
+        for kind in &kinds {
+            for name in &kind.supplied_names {
+                let known = schema.supplied_names.entry(name.clone()).or_default();
+                known.push(Kind::new(&kind.id));
+            }
+        }
         schema.digest = Some(format!("sha256:{}", self.digest()).into());
         schema
     }
@@ -655,6 +662,8 @@ pub struct KindEntry {
     pub unique: Vec<Box<str>>,
     /// BIG-IP supplies some objects of this kind outside a saved configuration.
     pub supplied: bool,
+    /// The names of those objects that are known.
+    pub supplied_names: Vec<Box<str>>,
     /// The tmsh component, such as `ltm pool`.
     pub tmsh: Option<Box<str>>,
     /// The REST collection, such as `/mgmt/tm/ltm/pool`.

@@ -906,3 +906,70 @@ fn a_view_keeps_the_time_of_its_oldest_answer() {
     assert_eq!(timed.read_at(), Some(time));
     assert_eq!(view.read_at(), None, "a clone does not change");
 }
+
+#[test]
+fn an_entry_with_the_whole_name_of_its_target_links_to_it() {
+    let mut entry = KindSchema::new("ltm virtual profiles")
+        .field(Field::new("profile", Form::link("ltm profile *")));
+    entry.named_after = Some("profile".into());
+    let schema = Schema::new([entry]);
+    let server = Input::new("ltm virtual", "/A/checkout")
+        .part(Input::new("ltm virtual profiles", "/A/tls"))
+        .part(Input::new("ltm virtual profiles", "/A/odd:1"))
+        .part(Input::new("ltm virtual profiles", "/A/gone"));
+    let view = View::build(
+        "east",
+        &schema,
+        Coverage::Kinds([Kind::new("ltm profile *")].into()),
+        vec![
+            server,
+            Input::new("ltm profile client-ssl", "/A/tls"),
+            Input::new("ltm profile http", "/A/odd:1"),
+            // A monitor can have the name of a profile.
+            Input::new("ltm monitor http", "/A/gone"),
+        ],
+    )
+    .unwrap();
+    let server = view
+        .get(&ObjectRef::new("ltm virtual", "/A/checkout"))
+        .unwrap();
+    let mut found: Vec<_> = server
+        .parts()
+        .map(|entry| match entry.link("profile") {
+            Ok(profile) => profile.to_string(),
+            Err(error) => error.reason.to_string(),
+        })
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "ltm profile client-ssl /A/tls",
+            "ltm profile http /A/odd:1",
+            "not found"
+        ]
+    );
+}
+
+#[test]
+fn a_supplied_object_that_was_not_read_has_only_its_own_kind() {
+    let virtuals = KindSchema::new("ltm virtual").field(Field::new(
+        "profile",
+        Form::Links(vec![Kind::new("ltm profile *")]),
+    ));
+    let mut schema = Schema::new([virtuals]);
+    schema.supplied = vec![Kind::new("ltm profile *")];
+    let kinds = vec![Kind::new("ltm profile tcp"), Kind::new("ltm monitor tcp")];
+    schema.supplied_names.insert("/Common/tcp".into(), kinds);
+    let mut server = Input::new("ltm virtual", "/A/checkout");
+    let names = ["/Common/tcp".into(), "/A/gone".into()];
+    server.lists.insert("profile".into(), names.into());
+    let view = View::build("east", &schema, Coverage::Everything, vec![server]).unwrap();
+    let server = ObjectRef::new("ltm virtual", "/A/checkout");
+    let links = view.get(&server).unwrap().link_states("profile");
+    let kinds: Vec<_> = links.map(|link| link.unwrap_err().kinds).collect();
+    assert_eq!(
+        kinds,
+        [[Kind::new("ltm profile tcp")], [Kind::new("ltm profile *")]]
+    );
+}

@@ -31,6 +31,17 @@ pub enum Coverage {
     Kinds(BTreeSet<Kind>),
 }
 
+/// Why the source refused to read a kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadRefusal {
+    /// The class of the error, such as `denied`.
+    pub class: Box<str>,
+    /// The code of the error.
+    pub code: Box<str>,
+    /// What the source said.
+    pub message: Box<str>,
+}
+
 /// Why objects do not make a view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BuildError {
@@ -135,6 +146,9 @@ struct Inner {
     /// is also a node.
     observations: BTreeMap<ObjectRef, Observation>,
     read_at: Option<SystemTime>,
+    /// What the load asked for and got, also where that proves nothing.
+    read: Coverage,
+    refused: BTreeMap<Kind, ReadRefusal>,
 }
 
 impl View {
@@ -222,6 +236,7 @@ impl View {
         let mut inner = Inner {
             authority: authority.into(),
             schema: schema.clone(),
+            read: coverage.clone(),
             coverage,
             references: Vec::with_capacity(nodes.len()),
             index: HashMap::with_capacity(nodes.len()),
@@ -230,6 +245,7 @@ impl View {
             indexes: query::Indexes::default(),
             observations: BTreeMap::new(),
             read_at: None,
+            refused: BTreeMap::new(),
             nodes,
         };
         for id in inner.ids() {
@@ -292,6 +308,46 @@ impl View {
     #[must_use]
     pub fn read_at(&self) -> Option<SystemTime> {
         self.0.read_at
+    }
+
+    /// The view with what its load read, and the kinds that the source refused.
+    /// The account may not see each object of a kind that was read, so only
+    /// [`Self::coverage`] proves that an object is not there.
+    #[must_use]
+    pub fn with_read(self, read: Coverage, refused: BTreeMap<Kind, ReadRefusal>) -> Self {
+        let mut inner = Arc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone());
+        inner.read = read;
+        inner.refused = refused;
+        Self(Arc::new(inner))
+    }
+
+    /// Whether the load read the list of a kind, or the objects that have it as
+    /// a part.
+    #[must_use]
+    pub fn has_read(&self, kind: &Kind) -> bool {
+        let part_of = |read: &Kind| {
+            let rest = kind.as_str().strip_prefix(read.as_str());
+            rest.is_some_and(|rest| rest.starts_with(' '))
+        };
+        match &self.0.read {
+            Coverage::Everything => true,
+            Coverage::Kinds(kinds) => kinds.iter().any(|read| kind.is(read) || part_of(read)),
+        }
+    }
+
+    /// The kinds that the source refused to read, with the reasons. The view
+    /// has no complete list of such a kind.
+    #[must_use]
+    pub fn refused(&self) -> &BTreeMap<Kind, ReadRefusal> {
+        &self.0.refused
+    }
+
+    /// Why a kind is not in the view, if the source refused it or a family of it.
+    #[must_use]
+    pub fn refusal(&self, kind: &Kind) -> Option<&ReadRefusal> {
+        let mut refused = self.0.refused.iter();
+        let found = refused.find(|(refused, _)| kind.is(refused) || refused.is(kind));
+        found.map(|(_, refusal)| refusal)
     }
 
     /// The observation of a key, from the load that made the view.
@@ -397,6 +453,19 @@ impl View {
 
     pub(crate) fn parts_of(&self, id: NodeId) -> &[NodeId] {
         self.0.parts.get(id.index()).map_or(&[], Vec::as_slice)
+    }
+
+    /// The kinds that an object of this name can have. An object that BIG-IP
+    /// supplies has only its own.
+    fn kinds_of(&self, name: &str, kinds: &[Kind]) -> Vec<Kind> {
+        let supplied = self.0.schema.supplied_names.get(name);
+        let mut known: Vec<Kind> = supplied.cloned().unwrap_or_default();
+        known.retain(|kind| kinds.iter().any(|wanted| kind.is(wanted)));
+        if known.is_empty() {
+            kinds.to_vec()
+        } else {
+            known
+        }
     }
 
     /// Why an object that could be any of these kinds is not here.
@@ -710,8 +779,8 @@ fn states<'g>(
             object: graph.reference_of(id).expect("the object exists"),
             field: field.into(),
             target: Some(name.clone()),
-            kinds: kinds.clone(),
-            reason: view.reason(kinds),
+            kinds: view.kinds_of(name, kinds),
+            reason: view.reason(&view.kinds_of(name, kinds)),
         }),
     })
 }
@@ -867,14 +936,22 @@ impl<'n> Names<'n> {
         let empty = KindSchema::new(input.kind.as_str());
         let known = schema.get(&input.kind).unwrap_or(&empty);
         if let (Some(field), Name::Given(text)) = (&known.named_after, &name)
-            && let Some((first, port)) = split_port(text)
             && let Some(form) = known.get(field).map(|field| &field.form)
         {
-            let target = self.resolve(first, within, form.targets());
-            if let Target::Object(object) = target {
-                let port = port.into();
-                name = Name::WithPort { object, port };
-            }
+            // An entry such as a profile of a virtual server has the whole name
+            // of its target. A pool member has the name of its node and a port.
+            let whole = self.resolve(text, within, form.targets());
+            let target = match split_port(text) {
+                Some((first, port)) if matches!(whole, Target::Missing { .. }) => {
+                    let target = self.resolve(first, within, form.targets());
+                    if let Target::Object(object) = target {
+                        let port = port.into();
+                        name = Name::WithPort { object, port };
+                    }
+                    target
+                }
+                _ => whole,
+            };
             links.push(Link {
                 field: field.clone(),
                 target,

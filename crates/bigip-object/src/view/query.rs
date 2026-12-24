@@ -340,7 +340,11 @@ impl<'v> Object<'v> {
     pub fn observation(self) -> Option<&'v Observation> {
         match self.parent() {
             None => self.view.observation(self.reference()),
-            Some(owner) => owner.observation()?.parts.get(self.name()?),
+            // Two kinds of parts can have one name, so the key decides.
+            Some(owner) => {
+                let mut parts = owner.observation()?.parts.values();
+                parts.find(|part| part.key == *self.reference())
+            }
         }
     }
 
@@ -417,8 +421,8 @@ impl<'v> Object<'v> {
                         object: self.reference().clone(),
                         field: (*link.field).into(),
                         target: Some(name.clone()),
-                        kinds: kinds.clone(),
-                        reason: view.reason(kinds),
+                        kinds: view.kinds_of(name, kinds),
+                        reason: view.reason(&view.kinds_of(name, kinds)),
                     }),
                 },
                 via: link.via,
