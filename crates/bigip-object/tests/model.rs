@@ -933,3 +933,26 @@ fn an_entry_with_the_whole_name_of_its_target_links_to_it() {
         ]
     );
 }
+
+#[test]
+fn a_supplied_object_that_was_not_read_has_only_its_own_kind() {
+    let virtuals = KindSchema::new("ltm virtual").field(Field::new(
+        "profile",
+        Form::Links(vec![Kind::new("ltm profile *")]),
+    ));
+    let mut schema = Schema::new([virtuals]);
+    schema.supplied = vec![Kind::new("ltm profile *")];
+    let kinds = vec![Kind::new("ltm profile tcp"), Kind::new("ltm monitor tcp")];
+    schema.supplied_names.insert("/Common/tcp".into(), kinds);
+    let mut server = Input::new("ltm virtual", "/A/checkout");
+    let names = ["/Common/tcp".into(), "/A/gone".into()];
+    server.lists.insert("profile".into(), names.into());
+    let view = View::build("east", &schema, Coverage::Everything, vec![server]).unwrap();
+    let server = ObjectRef::new("ltm virtual", "/A/checkout");
+    let links = view.get(&server).unwrap().link_states("profile");
+    let kinds: Vec<_> = links.map(|link| link.unwrap_err().kinds).collect();
+    assert_eq!(
+        kinds,
+        [[Kind::new("ltm profile tcp")], [Kind::new("ltm profile *")]]
+    );
+}

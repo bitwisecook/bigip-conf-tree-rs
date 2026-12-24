@@ -199,7 +199,8 @@ fn the_schema_of_a_kind_comes_from_its_parts() {
             .with("device", "true"),
         Record::new(Part::Model, "kind", "ltm/rule")
             .with("reviewed", "true")
-            .with("supplied", "true"),
+            .with("supplied", "true")
+            .with("supplied-names", "/Common/_sys_https_redirect"),
         Record::new(Part::Model, "field", "ltm/rule#definition")
             .with("form", "code")
             .with("reviewed", "true"),
@@ -235,6 +236,8 @@ fn the_schema_of_a_kind_comes_from_its_parts() {
         Some("apiAnonymous")
     );
     assert_eq!(schema.supplied, [Kind::new("ltm rule")]);
+    let supplied = &schema.supplied_names["/Common/_sys_https_redirect"];
+    assert_eq!(*supplied, [Kind::new("ltm rule")]);
     // A kind that only a capture names is in the schema, for reading.
     assert!(schema.get(&Kind::new("net vlan")).is_some());
     // A captured pair of flags is one field with its opposite word.

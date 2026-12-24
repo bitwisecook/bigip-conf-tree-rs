@@ -381,6 +381,19 @@ impl View {
         self.0.parts.get(id.index()).map_or(&[], Vec::as_slice)
     }
 
+    /// The kinds that an object of this name can have. An object that BIG-IP
+    /// supplies has only its own.
+    fn kinds_of(&self, name: &str, kinds: &[Kind]) -> Vec<Kind> {
+        let supplied = self.0.schema.supplied_names.get(name);
+        let mut known: Vec<Kind> = supplied.cloned().unwrap_or_default();
+        known.retain(|kind| kinds.iter().any(|wanted| kind.is(wanted)));
+        if known.is_empty() {
+            kinds.to_vec()
+        } else {
+            known
+        }
+    }
+
     /// Why an object that could be any of these kinds is not here.
     #[must_use]
     pub fn reason(&self, kinds: &[Kind]) -> Reason {
@@ -692,8 +705,8 @@ fn states<'g>(
             object: graph.reference_of(id).expect("the object exists"),
             field: field.into(),
             target: Some(name.clone()),
-            kinds: kinds.clone(),
-            reason: view.reason(kinds),
+            kinds: view.kinds_of(name, kinds),
+            reason: view.reason(&view.kinds_of(name, kinds)),
         }),
     })
 }
