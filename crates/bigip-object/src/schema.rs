@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use crate::{Kind, Value};
+use crate::{Kind, Value, graph::Via};
 
 /// The field that names the application service which made the object. The
 /// device deletes the object with its service, so this link is not a use that
@@ -270,6 +270,9 @@ pub struct Field {
     /// No result shows yet that the device keeps a value that is written to the
     /// field. It can be read, and a plan refuses to change it.
     pub unproven_write: bool,
+    /// The field names an object and does not hold it, such as the account that
+    /// made a file. The object can be deleted, and the name stays.
+    pub mention: bool,
 }
 
 impl Field {
@@ -289,6 +292,15 @@ impl Field {
         };
         let omitted = self.omitted.as_ref().map(|text| self.form.read(text));
         (omitted.as_ref() != Some(&value)).then_some(value)
+    }
+
+    /// How a link of the field was found.
+    pub(crate) fn via(&self) -> Via {
+        if self.mention {
+            Via::Mention
+        } else {
+            Via::Field
+        }
     }
 
     /// Whether the value is one of the words that the field takes in place of a
@@ -314,6 +326,7 @@ impl Field {
             device: false,
             not_in_text: false,
             unproven_write: false,
+            mention: false,
         }
     }
 
@@ -378,6 +391,13 @@ impl Field {
     #[must_use]
     pub fn unproven_write(mut self) -> Self {
         self.unproven_write = true;
+        self
+    }
+
+    /// Mark as a name that does not hold its object.
+    #[must_use]
+    pub fn mention(mut self) -> Self {
+        self.mention = true;
         self
     }
 }

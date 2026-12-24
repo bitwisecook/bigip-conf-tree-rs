@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::{
     Field, Form, Kind, KindSchema, Schema,
-    graph::{Graph, Name, NodeId, Target},
+    graph::{Graph, Name, NodeId, Target, Via},
 };
 
 /// Objects in the order of their links.
@@ -59,6 +59,7 @@ fn needs(graph: &impl Graph, id: NodeId, parts: &BTreeMap<NodeId, Vec<NodeId>>) 
         };
         for link in &each.links {
             if let Target::Object(target) = link.target
+                && link.via != Via::Mention
                 && graph.node(target).is_some()
                 && !inside.contains(&target)
             {
@@ -122,7 +123,7 @@ pub fn kinds(schema: &Schema) -> Vec<Kind> {
             }
             for field in fields {
                 // The parts need the owner, not the reverse.
-                if matches!(field.form, Form::Parts(_)) {
+                if field.mention || matches!(field.form, Form::Parts(_)) {
                     continue;
                 }
                 for target in field.form.targets() {

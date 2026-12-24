@@ -199,6 +199,7 @@ fn the_schema_of_a_kind_comes_from_its_parts() {
             .with("device", "true"),
         Record::new(Part::Model, "field", "ltm/virtual#new")
             .with("unproven-write", "true")
+            .with("mention", "true")
             .with("reviewed", "true"),
         Record::new(Part::Model, "kind", "ltm/rule")
             .with("reviewed", "true")
@@ -235,6 +236,7 @@ fn the_schema_of_a_kind_comes_from_its_parts() {
     );
     assert!(server.get("address").unwrap().fixed);
     assert!(server.get("new").unwrap().unproven_write && !enabled.unproven_write);
+    assert!(server.get("new").unwrap().mention && !enabled.mention);
     assert_eq!(
         schema.get(&Kind::new("ltm rule")).unwrap().code.as_deref(),
         Some("apiAnonymous")

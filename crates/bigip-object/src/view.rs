@@ -801,7 +801,7 @@ fn states<'g>(
     let links = graph.node(id).map_or(&[][..], |node| &node.links);
     let links = links
         .iter()
-        .filter(move |link| link.via == Via::Field && &*link.field == field);
+        .filter(move |link| link.via.is_field() && &*link.field == field);
     links.map(move |link| match &link.target {
         Target::Object(id) => Ok(*id),
         Target::Missing { name, kinds } => Err(LinkError {
@@ -957,6 +957,21 @@ impl<'n> Names<'n> {
         }
     }
 
+    fn link(&self, field: &crate::Field, text: &str, within: &str) -> Link {
+        let mut target = self.resolve(text, within, field.form.targets());
+        // An account that is gone has no folder to complete its name.
+        if field.mention
+            && let Target::Missing { name, .. } = &mut target
+        {
+            *name = text.into();
+        }
+        Link {
+            field: field.name.clone(),
+            target,
+            via: field.via(),
+        }
+    }
+
     /// A name from a command in code. A short name is looked up from each
     /// folder that the users of the code are in, as in a search of the code.
     fn resolve_code(&self, code_name: &CodeName, within: &BTreeSet<&str>) -> Target<NodeId> {
@@ -1067,11 +1082,7 @@ impl<'n> Names<'n> {
                 (_, None) => {}
             }
             for text in names.iter().filter(|text| !matches!(&***text, "" | "none")) {
-                let link = Link {
-                    field: field.name.clone(),
-                    target: self.resolve(text, within, field.form.targets()),
-                    via: Via::Field,
-                };
+                let link = self.link(field, text, within);
                 if !links.contains(&link) {
                     links.push(link);
                 }

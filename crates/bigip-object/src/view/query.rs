@@ -372,7 +372,7 @@ impl<'v> Object<'v> {
             let names: Vec<Value> = self
                 .links_at(name)
                 .into_iter()
-                .filter(|link| link.via == Via::Field)
+                .filter(|link| link.via.is_field())
                 .map(|link| match link.target {
                     Ok(target) => Value::Text(target.name().unwrap_or_default().into()),
                     Err(error) => Value::Text(error.target.unwrap_or_default()),
@@ -476,7 +476,7 @@ impl<'v> Object<'v> {
                 let links: Vec<_> = object
                     .links_at(step)
                     .into_iter()
-                    .filter(|link| link.via == Via::Field)
+                    .filter(|link| link.via.is_field())
                     .map(|link| link.target)
                     .collect();
                 if !parts.is_empty() || !links.is_empty() {

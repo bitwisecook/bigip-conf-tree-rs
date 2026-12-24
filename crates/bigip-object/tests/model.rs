@@ -418,6 +418,35 @@ fn a_default_that_is_not_stated_still_counts() {
     assert!(!conflicts(None, Some(true)));
 }
 
+/// The name of the account that made a file is a link, and the account can go.
+#[test]
+fn a_mention_is_followed_and_holds_nothing() {
+    let user = Field::new("created-by", Form::link("auth user")).mention();
+    let schema = Schema::new([
+        KindSchema::new("sys file ifile").field(user),
+        KindSchema::new("auth user"),
+    ]);
+    let file = |name: &str, user: &str| Input::new("sys file ifile", name).word("created-by", user);
+    let inputs = vec![
+        file("/A/one", "ana"),
+        file("/A/two", "gone"),
+        Input::new("auth user", "ana"),
+    ];
+    let view = View::build("lab", &schema, Coverage::Everything, inputs).unwrap();
+    let ana = get(&view, "auth user", "ana");
+    let one = get(&view, "sys file ifile", "/A/one");
+    assert_eq!(one.links_at("created-by")[0].via, Via::Mention);
+    assert_eq!(one.follow("created-by"), [Ok(ana)]);
+    assert_eq!(ana.used_by_field("created-by").count(), 1);
+    let two = get(&view, "sys file ifile", "/A/two");
+    let error = two.follow("created-by")[0].clone().unwrap_err();
+    assert_eq!(error.target.as_deref(), Some("gone"));
+    assert_eq!(two.field("created-by").value(), Some(&"gone".into()));
+    let mut draft = view.draft();
+    draft.delete(ana).unwrap();
+    assert_eq!(draft.check(), Ok(()));
+}
+
 #[test]
 fn a_draft_knows_which_values_a_program_gave() {
     let schema = Schema::new([KindSchema::new("ltm pool")

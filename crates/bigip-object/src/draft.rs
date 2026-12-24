@@ -410,7 +410,7 @@ impl Draft {
         let node = self.edit(id);
         if is_word {
             node.links
-                .retain(|link| link.field != name || link.via != Via::Field);
+                .retain(|link| link.field != name || !link.via.is_field());
         }
         node.values.insert(name, value);
         Ok(())
@@ -436,7 +436,7 @@ impl Draft {
         if matches!(known.form, Form::Link(_)) && targets.len() != 1 {
             return Err(self.wrong_link(field, known.form.targets(), &targets));
         }
-        let name = known.name.clone();
+        let (name, via) = (known.name.clone(), known.via());
         let word = self.node(id).and_then(|node| node.values.get(&name));
         let was_word = word.is_some_and(|value| known.takes_word(value));
         let node = self.edit(id);
@@ -444,11 +444,11 @@ impl Draft {
             node.values.remove(&name);
         }
         let links = &mut node.links;
-        links.retain(|link| link.field != name || link.via != Via::Field);
+        links.retain(|link| link.field != name || !link.via.is_field());
         links.extend(targets.into_iter().map(|target| Link {
             field: name.clone(),
             target: Target::Object(target),
-            via: Via::Field,
+            via,
         }));
         Ok(())
     }
@@ -466,7 +466,7 @@ impl Draft {
         let node = self.edit(id);
         node.values.remove(&name);
         node.links
-            .retain(|link| link.field != name || link.via != Via::Field);
+            .retain(|link| link.field != name || !link.via.is_field());
         Ok(())
     }
 
@@ -517,6 +517,7 @@ impl Draft {
             let (fields, text): (Vec<_>, Vec<_>) = self
                 .links_to(id)
                 .into_iter()
+                .filter(|(_, link)| link.via != Via::Mention)
                 .filter(|(_, link)| link.via != Via::Field || *link.field != *crate::schema::OWNER)
                 .partition(|(_, link)| link.via == Via::Field);
             let users = |found: Vec<(NodeId, &Link)>| -> Vec<_> {
