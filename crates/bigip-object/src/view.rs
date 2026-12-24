@@ -353,7 +353,13 @@ impl View {
     /// The observation of a key, from the load that made the view.
     #[must_use]
     pub fn observation(&self, key: &ObjectRef) -> Option<&Observation> {
-        self.0.observations.get(key)
+        let found = self.0.observations.get(key);
+        // A load gives the settings of a device, such as `sys dns`, an empty name.
+        found.or_else(|| {
+            let nameless = key.name.is_none() && key.parent.is_none();
+            let key = nameless.then(|| ObjectRef::new(key.kind.clone(), ""))?;
+            self.0.observations.get(&key)
+        })
     }
 
     /// Every observation of the load.
@@ -418,13 +424,16 @@ impl View {
         }
     }
 
-    /// Find an object.
+    /// Find an object. Settings such as `sys dns` have no name or an empty name.
     #[must_use]
     pub fn get(&self, reference: &ObjectRef) -> Option<Object<'_>> {
-        self.0
-            .index
-            .get(reference)
-            .map(|&id| Object { view: self, id })
+        let index = &self.0.index;
+        let found = index.get(reference).or_else(|| {
+            let mut reference = reference.clone();
+            reference.name.take_if(|name| name.is_empty())?;
+            index.get(&reference)
+        });
+        found.map(|&id| Object { view: self, id })
     }
 
     /// Every object, including parts, in order of kind and name.
