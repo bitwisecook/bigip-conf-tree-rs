@@ -290,3 +290,77 @@ fn a_private_pack_compiles_only_in_a_private_build() {
         Err(CompileError::Scope { .. })
     ));
 }
+
+fn table(rows: &str) -> Input {
+    use std::io::Write;
+    let page = "https://clouddocs.f5.com/api/icontrol-rest/APIRef_tm_ltm_profile_x.html";
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    write!(encoder, r#"{{"{page}":[{rows}]}}"#).unwrap();
+    Input {
+        name: "properties.json.gz".into(),
+        form: Form::RestProperties,
+        origin: "a test".into(),
+        scope: "public".into(),
+        bytes: encoder.finish().unwrap(),
+    }
+}
+
+const BLOCKS: &str = r#"["/limits","array_structure","","optional","read/write"],
+    ["/limits/max-size","integer","64","optional","read/write"],
+    ["/limits/log","array_structure","","optional","read/write"],
+    ["/limits/log/level","string","","optional","read"],
+    ["/limits/max-size","integer","128","optional","read/write"]"#;
+
+fn with_records(records: &str) -> Result<Catalogue, CompileError> {
+    let source = "[source]\nname = \"p\"\norigin = \"a test\"\nscope = \"public\"\n";
+    let pack = Input {
+        name: "p.toml".into(),
+        form: Form::Pack,
+        origin: "a test".into(),
+        scope: "public".into(),
+        bytes: format!("{source}{records}").into_bytes(),
+    };
+    compile(&[table(BLOCKS), pack])
+}
+
+#[test]
+fn a_row_below_a_block_is_a_member_with_its_path() {
+    let catalogue = with_records("").unwrap();
+    let fact = |id: &str, name: &str| {
+        let id = format!("ltm/profile/x#{id}");
+        let mut members = catalogue.records_of(Part::Model, "member");
+        let record = members.find(|record| *record.id == *id).unwrap();
+        record.get(name).map(ToOwned::to_owned)
+    };
+    assert_eq!(fact("limits", "form").as_deref(), Some("structure"));
+    assert_eq!(fact("limits/log", "form").as_deref(), Some("structure"));
+    assert_eq!(fact("limits/log/level", "device").as_deref(), Some("true"));
+    // The first of two rows with one name counts.
+    assert_eq!(fact("limits/max-size", "default").as_deref(), Some("64"));
+    assert_eq!(catalogue.kind("ltm/profile/x").unwrap().fields.len(), 0);
+}
+
+#[test]
+fn a_member_does_not_agree_with_a_field_of_the_same_path() {
+    let record = |id: &str, form: &str| {
+        format!(
+            "[[record]]\npart = \"model\"\nrecord = \"member\"\nid = \"ltm/profile/x#{id}\"\n\
+             facts = {{ form = \"{form}\" }}\n"
+        )
+    };
+    let refused = |records: &str| match with_records(records) {
+        Err(CompileError::Member { id, .. }) => id,
+        other => panic!("{other:?}"),
+    };
+    with_records(&record("limits", "blocks")).unwrap();
+    assert_eq!(
+        refused(&record("limits/log", "list")),
+        "ltm/profile/x#limits/log/level"
+    );
+    let own = "[[kind]]\nid = \"ltm/profile/x/limits\"\n[[kind.field]]\nform = \"text\"\nname = ";
+    with_records(&format!("{own}\"max-size\"\n")).unwrap();
+    assert_eq!(
+        refused(&format!("{own}\"other\"\n")),
+        "ltm/profile/x#limits"
+    );
+}

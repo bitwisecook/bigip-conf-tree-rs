@@ -41,6 +41,22 @@ pub fn extract_blocks(source: &str) -> Vec<Block> {
     scan_blocks(source, |_| {}).0
 }
 
+/// Whether a header is that of a database variable. BIG-IP 21.1.0.4 writes the
+/// value of one between quotation marks as it is, also if it has a quotation
+/// mark, as in `value "CP="{}""`. So the value ends at the last quotation mark
+/// of the line.
+#[must_use]
+pub fn is_variable(header: &str) -> bool {
+    header.starts_with("sys db ")
+}
+
+/// The last quotation mark after `start` on the same line.
+fn last_quote(bytes: &[u8], start: usize) -> Option<usize> {
+    let line = bytes[start..].split(|byte| *byte == b'\n').next()?;
+    let last = line.iter().rposition(|byte| *byte == b'"')?;
+    (last > 0).then_some(start + last)
+}
+
 /// Scan stanzas and report whether any top-level text could not be parsed.
 /// Scan source blocks and visit comments that occur between stanzas.
 pub fn scan_blocks<'a>(source: &'a str, mut comment: impl FnMut(&'a str)) -> (Vec<Block>, bool) {
@@ -101,6 +117,7 @@ pub fn scan_blocks<'a>(source: &'a str, mut comment: impl FnMut(&'a str)) -> (Ve
         }
 
         let header = source[header_start..pos].trim().to_owned();
+        let variable = is_variable(&header);
         let brace_start = pos;
         pos += 1; // skip opening brace
         let mut depth = 1;
@@ -109,6 +126,7 @@ pub fn scan_blocks<'a>(source: &'a str, mut comment: impl FnMut(&'a str)) -> (Ve
             match bytes[pos] {
                 b'{' => depth += 1,
                 b'}' => depth -= 1,
+                b'"' if variable && let Some(last) = last_quote(bytes, pos) => pos = last,
                 b'\\' if pos + 1 < length => pos += 1,
                 b'"' => {
                     pos += 1;
@@ -143,14 +161,14 @@ pub fn scan_blocks<'a>(source: &'a str, mut comment: impl FnMut(&'a str)) -> (Ve
 }
 
 /// Scan a property value starting at `pos` (guaranteed not to be a newline).
-/// Returns `(val_start, val_end, new_pos)`.
+/// Returns `(val_start, val_end)`.
 ///
 /// Three value shapes: a braced `{…}` block (quote- and escape-aware), a
 /// double-quoted string — which may contain an embedded literal newline, so it
 /// scans to the matching close quote rather than end-of-line —
 /// and a bareword value to end-of-line. `val_end` is clamped to `length` so an
 /// unterminated quote can't overshoot the slice.
-fn scan_property_value(bytes: &[u8], length: usize, mut pos: usize) -> (usize, usize, usize) {
+fn scan_property_value(bytes: &[u8], length: usize, mut pos: usize) -> (usize, usize) {
     let val_start = pos;
     if bytes[pos] == b'{' {
         pos += 1;
@@ -190,7 +208,7 @@ fn scan_property_value(bytes: &[u8], length: usize, mut pos: usize) -> (usize, u
             pos += 1;
         }
     }
-    (val_start, pos.min(length), pos)
+    (val_start, pos.min(length))
 }
 
 /// Parse top-level `key value` properties from a block body, capturing
@@ -204,10 +222,81 @@ pub fn parse_properties_with_spans(body: &str) -> Vec<(String, Property)> {
     props
 }
 
+/// The properties of a body, as [`parse_property_occurrences`] gives them, and
+/// the first place where text follows the quotation mark that ends a value. The
+/// value before that place is only a part, so do not use the object.
+///
+/// `header` is the header of the stanza: see [`is_variable`].
+#[must_use]
+pub fn parse_properties_of(header: &str, body: &str) -> (Vec<Property>, Option<usize>) {
+    let variable = is_variable(header);
+    let bytes = body.as_bytes();
+    // Only a body with a line for each property says that a value ends a line.
+    let lines = body.trim_start_matches([' ', '\t', '\r']).starts_with('\n');
+    let mut after = None;
+    let properties = scan_properties(body, |start, end| {
+        if bytes[start] != b'"' {
+            return end;
+        }
+        if variable && let Some(last) = last_quote(bytes, start) {
+            return last + 1;
+        }
+        let rest = &bytes[end..];
+        let next = rest.iter().position(|byte| !matches!(byte, b' ' | b'\t'));
+        let text = next
+            .is_some_and(|gap| !matches!(rest[gap], b'\n' | b'\r' | b'}') && (gap == 0 || lines));
+        if text && after.is_none() {
+            after = Some(end);
+        }
+        end
+    });
+    (properties, after)
+}
+
+/// The first place in a list in braces where text directly follows the
+/// quotation mark that ends a word.
+#[must_use]
+pub fn text_after_quote(list: &str) -> Option<usize> {
+    let bytes = list.as_bytes();
+    let mut pos = 0;
+    let mut between = true;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'"' if between => {
+                pos += 1;
+                while pos < bytes.len() && bytes[pos] != b'"' {
+                    pos += if bytes[pos] == b'\\' { 2 } else { 1 };
+                }
+                pos += 1;
+                if let Some(next) = bytes.get(pos)
+                    && !matches!(next, b' ' | b'\t' | b'\r' | b'\n' | b'{' | b'}')
+                {
+                    return Some(pos);
+                }
+                between = false;
+                continue;
+            }
+            b'\\' => {
+                pos += 1;
+                between = false;
+            }
+            byte => between = matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b'{' | b'}'),
+        }
+        pos += 1;
+    }
+    None
+}
+
 /// Every top-level property in source order, including duplicate keys.
 /// Parse property occurrences in source order, retaining duplicates and spans.
 #[must_use]
 pub fn parse_property_occurrences(body: &str) -> Vec<Property> {
+    scan_properties(body, |_, end| end)
+}
+
+/// The properties of a body. `end_of` gets the start and the end of each value,
+/// and gives the end to use.
+fn scan_properties(body: &str, mut end_of: impl FnMut(usize, usize) -> usize) -> Vec<Property> {
     let bytes = body.as_bytes();
     let length = bytes.len();
     let mut props = Vec::new();
@@ -253,8 +342,9 @@ pub fn parse_property_occurrences(body: &str) -> Vec<Property> {
             continue;
         }
 
-        let (val_start, val_end, new_pos) = scan_property_value(bytes, length, pos);
-        pos = new_pos;
+        let (val_start, val_end) = scan_property_value(bytes, length, pos);
+        let val_end = end_of(val_start, val_end);
+        pos = val_end;
         props.push(Property {
             key,
             value: body[val_start..val_end].trim().to_owned(),

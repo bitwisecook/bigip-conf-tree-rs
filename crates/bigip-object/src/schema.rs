@@ -219,6 +219,13 @@ impl Field {
         (omitted.as_ref() != Some(&value)).then_some(value)
     }
 
+    /// Whether the value is one of the words that the field takes in place of a
+    /// value of its form.
+    pub(crate) fn takes_word(&self, value: &Value) -> bool {
+        !matches!(self.form, Form::List(_))
+            && matches!(value, Value::Text(text) if self.keywords.contains(text))
+    }
+
     /// A field with the same name everywhere.
     #[must_use]
     pub fn new(name: &str, form: Form) -> Self {
