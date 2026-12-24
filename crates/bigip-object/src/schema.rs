@@ -91,6 +91,9 @@ pub enum Form {
     /// A network that limits another address, such as a virtual's source. It is
     /// kept as text, and any route domain in it repeats the other address's.
     Network,
+    /// Where a monitor sends its probes. It is kept as text, which a
+    /// [`ProbeTarget`](crate::ProbeTarget) reads.
+    Target,
     /// One object of these kinds.
     Link(Vec<Kind>),
     /// Several objects of these kinds, in order.
@@ -177,6 +180,9 @@ impl Form {
     pub fn accepts(&self, value: &Value) -> bool {
         if let (Self::List(item), Value::List(words)) = (self, value) {
             return words.iter().all(|word| item.accepts(word));
+        }
+        if let (Self::Target, Value::Text(text)) = (self, value) {
+            return text.parse::<crate::ProbeTarget>().is_ok();
         }
         matches!(
             (self, value),

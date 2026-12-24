@@ -5,7 +5,7 @@
 
 use bigip_object::{
     BuildError, Coverage, Draft, EditError, Endpoint, Field, Form, Handle, Input, Item, Kind,
-    KindSchema, Object, ObjectRef, Reason, Refusal, Schema, Value, Via, View,
+    KindSchema, Object, ObjectRef, ProbeTarget, Reason, Refusal, Schema, Value, Via, View,
     graph::{Graph, NodeId},
 };
 
@@ -1181,4 +1181,34 @@ fn a_time_with_its_zone_is_a_number_and_another_text_stays() {
     }
     assert!(Form::Time.accepts(&Value::Integer(0)));
     assert!(!Form::Time.accepts(&Value::Text("epoch".into())));
+}
+
+#[test]
+fn a_probe_target_can_leave_the_address_or_the_port_to_the_member() {
+    let read = |text: &str| text.parse::<ProbeTarget>().ok();
+    let target = |address: Option<&str>, port| {
+        let address = address.map(|text| text.parse().unwrap());
+        Some(ProbeTarget { address, port })
+    };
+    for (text, expected) in [
+        ("*:*", target(None, None)),
+        ("*.*", target(None, None)),
+        ("*", target(None, None)),
+        ("*:80", target(None, Some(80))),
+        ("192.0.2.1:*", target(Some("192.0.2.1"), None)),
+        ("192.0.2.1%5:443", target(Some("192.0.2.1%5"), Some(443))),
+        ("2001:db8::1.443", target(Some("2001:db8::1"), Some(443))),
+        ("2001:db8::1.*", target(Some("2001:db8::1"), None)),
+        ("2001:db8::1", target(Some("2001:db8::1"), None)),
+        ("*:http", None),
+        ("", None),
+        ("one:80", None),
+    ] {
+        assert_eq!(read(text), expected, "{text}");
+        assert_eq!(
+            Form::Target.accepts(&Value::from(text)),
+            expected.is_some(),
+            "{text}"
+        );
+    }
 }

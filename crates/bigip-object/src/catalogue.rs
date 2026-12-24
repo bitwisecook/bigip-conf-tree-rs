@@ -932,6 +932,7 @@ impl FieldEntry {
             "address" => Form::Address,
             "endpoint" => Form::Endpoint(to()),
             "network" => Form::Network,
+            "target" => Form::Target,
             "link" => Form::Link(to()),
             "links" => Form::Links(to()),
             "list" => Form::List(match &self.items {

@@ -148,6 +148,49 @@ impl fmt::Display for Endpoint {
     }
 }
 
+/// Where a monitor sends its probes. A part that is not here is the one of the
+/// member or the node that uses the monitor, which the text writes as `*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProbeTarget {
+    /// The address.
+    pub address: Option<Address>,
+    /// The port. A monitor without ports, such as `icmp`, has none either.
+    pub port: Option<u16>,
+}
+
+impl FromStr for ProbeTarget {
+    type Err = String;
+
+    /// Read `*:*`, `*.80`, `192.0.2.1:*`, `2001:db8::1.443`, `*` or an address.
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || format!("{text:?} is no destination of a monitor");
+        let leaf = text.rsplit('/').next().unwrap_or(text);
+        let address = |text: &str| match text {
+            "*" => Ok(None),
+            text => text.parse().map(Some),
+        };
+        let port = |text: &str| match text {
+            "*" => Ok(None),
+            text => text.parse().map(Some).map_err(|_| bad()),
+        };
+        if let Ok(address) = address(leaf) {
+            return Ok(Self {
+                address,
+                port: None,
+            });
+        }
+        let any = leaf
+            .strip_prefix('*')
+            .and_then(|rest| rest.strip_prefix([':', '.']))
+            .map(|port| ("*", port));
+        let (host, number) = any.or_else(|| split_port(leaf)).ok_or_else(bad)?;
+        Ok(Self {
+            address: address(host)?,
+            port: port(number)?,
+        })
+    }
+}
+
 /// A range of addresses: an address and the number of bits that are fixed.
 ///
 /// The text of a range of one address has no length, such as `10.0.0.1`.

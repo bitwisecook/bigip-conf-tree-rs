@@ -55,7 +55,7 @@ pub use observation::{Activation, Applier, Observation, Presence, Provenance, Un
 pub use range::{Fit, ValueRange, VariableValue};
 pub use schema::{Field, Form, Item, KindSchema, Schema};
 pub use state::{FieldState, Origin, UnreadReason};
-pub use value::{Address, Endpoint, Prefix, Value, escape, is_verbatim, unescape};
+pub use value::{Address, Endpoint, Prefix, ProbeTarget, Value, escape, is_verbatim, unescape};
 pub use view::{
     BuildError, Collection, Coverage, Direction, FieldTest, Handle, Hop, LinkError, LinkTest,
     Linked, Object, Query, Reached, ReadRefusal, Reason, Shared, SourceDifference, Use, View,
