@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::{Field, Form, Kind, KindSchema, Schema};
+use crate::{Field, Form, Item, Kind, KindSchema, Schema};
 
 /// The SHA-256 digest of `bytes`, as lower-case hex.
 #[must_use]
@@ -458,7 +458,9 @@ impl Catalogue {
             display: fact("display"),
             summary: fact("summary"),
             unit: fact("unit"),
+            items: fact("items"),
             keywords: model.map_or_else(Vec::new, |m| m.list("keywords")),
+            closed: model.is_some_and(|m| m.flag("closed")),
             content: fact("content"),
             composite,
             tmsh: native(tmsh, "name"),
@@ -754,6 +756,10 @@ pub struct FieldEntry {
     pub unit: Option<Box<str>>,
     /// Words that the field also accepts, such as `indefinite`.
     pub keywords: Vec<Box<str>>,
+    /// The keywords are all the words that the field takes.
+    pub closed: bool,
+    /// What each word of a `list` is, such as `address`. Text without it.
+    pub items: Option<Box<str>>,
     /// The content form of a text field.
     pub content: Option<Box<str>>,
     /// A flag and a value that are one item.
@@ -788,6 +794,10 @@ impl FieldEntry {
             "network" => Form::Network,
             "link" => Form::Link(to()),
             "links" => Form::Links(to()),
+            "list" => Form::List(match &self.items {
+                Some(items) => Item::named(items)?,
+                None => Item::Text,
+            }),
             "monitors" => Form::Monitors(to()),
             "parts" => Form::Parts(Kind::new(self.to.first()?)),
             _ => return None,
@@ -816,6 +826,9 @@ impl FieldEntry {
         }
         if self.not_in_text {
             field = field.not_in_text();
+        }
+        if self.closed {
+            field = field.closed();
         }
         let keywords: Vec<&str> = self.keywords.iter().map(AsRef::as_ref).collect();
         Some(field.keywords(&keywords))
