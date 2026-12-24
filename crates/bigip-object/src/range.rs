@@ -3,6 +3,8 @@
 
 use std::{borrow::Cow, fmt, net::IpAddr};
 
+use crate::Address;
+
 /// The values that a device permits for a database variable, from the text of
 /// its `value-range`.
 ///
@@ -41,6 +43,28 @@ pub enum ValueRange {
     Ports,
     /// A range that this version of the library does not know.
     Other(Box<str>),
+}
+
+/// The value of a database variable, in the type of its [`ValueRange`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum VariableValue {
+    /// No value: the device shows `<null>`.
+    Unset,
+    /// On or off, for a pair of opposite words such as `enable` and `disable`.
+    Flag(bool),
+    /// One of the words of the range, as the range has it.
+    Word(Box<str>),
+    /// A whole number, up to 2^64-1.
+    Number(i128),
+    /// An address, with its route domain.
+    Address(Address),
+    /// Ports, as the device writes them.
+    Ports(Box<str>),
+    /// Text, also for a range that is not known.
+    Text(Box<str>),
+    /// A text that the range does not permit, but that the device has.
+    Outside(Box<str>),
 }
 
 /// Whether a value is in a [`ValueRange`].
@@ -121,6 +145,37 @@ impl ValueRange {
         } else {
             Fit::No(format!("the device permits {self}"))
         }
+    }
+
+    /// The value of a text that the device gives, in the type of the range.
+    ///
+    /// ```
+    /// use bigip_object::{ValueRange, VariableValue};
+    ///
+    /// let range = ValueRange::read("disable enable");
+    /// assert_eq!(range.value("enable"), VariableValue::Flag(true));
+    /// ```
+    #[must_use]
+    pub fn value(&self, text: &str) -> VariableValue {
+        if text == "<null>" {
+            return VariableValue::Unset;
+        }
+        // The device can have an empty text, which only a write cannot give.
+        let empty = text.is_empty() && matches!(self, Self::Text { .. });
+        if !empty && matches!(self.check(text), Fit::No(_)) {
+            return VariableValue::Outside(text.into());
+        }
+        let typed = match self {
+            Self::Words(_) => self.flag(text).map(VariableValue::Flag).or_else(|| {
+                self.known_word(text)
+                    .map(|word| VariableValue::Word(word.into()))
+            }),
+            Self::Integer { .. } => read_number(text).map(VariableValue::Number),
+            Self::Address { .. } => text.parse().ok().map(VariableValue::Address),
+            Self::Ports => Some(VariableValue::Ports(text.into())),
+            Self::Text { .. } | Self::Other(_) => None,
+        };
+        typed.unwrap_or_else(|| VariableValue::Text(text.into()))
     }
 
     /// The text of a permitted value that a write gives and that the device

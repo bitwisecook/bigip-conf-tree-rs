@@ -1,7 +1,7 @@
 // Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
 // SPDX-License-Identifier: MIT
 
-use bigip_object::{Fit, ValueRange};
+use bigip_object::{Fit, ValueRange, VariableValue as V};
 
 fn permits(range: &str, value: &str) -> Option<bool> {
     match ValueRange::read(range).check(value) {
@@ -145,5 +145,33 @@ fn a_pair_keeps_its_own_words() {
     }
     for range in ["afc slc", "disable enable auto", "string"] {
         assert_eq!(ValueRange::read(range).word(true), None, "{range}");
+    }
+}
+
+#[test]
+fn a_text_of_the_device_has_the_type_of_its_range() {
+    let large = "unsigned integer min:0 max:18446744073709551615";
+    let address = |text: &str| V::Address(text.parse().unwrap());
+    for (range, text, value) in [
+        ("disable enable", "enable", V::Flag(true)),
+        ("no yes", "no", V::Flag(false)),
+        ("blue green", "BLUE", V::Word("blue".into())),
+        ("0 1", "1", V::Word("1".into())),
+        ("integer", "-9", V::Number(-9)),
+        ("integer min:0 max:9", "007", V::Number(7)),
+        (large, "18446744073709551615", V::Number(u64::MAX.into())),
+        ("IP address", "2001:db8::1%3", address("2001:db8::1%3")),
+        ("management address", "::", address("::")),
+        ("IP address", "none", V::Text("none".into())),
+        ("port_list", "80", V::Ports("80".into())),
+        ("string", "17", V::Text("17".into())),
+        ("string", "", V::Text("".into())),
+        ("string", "<null>", V::Unset),
+        ("MAC address", "x", V::Text("x".into())),
+        ("integer min:0 max:9", "auto", V::Outside("auto".into())),
+        ("blue green", "red", V::Outside("red".into())),
+        ("string max-len:3", "four", V::Outside("four".into())),
+    ] {
+        assert_eq!(ValueRange::read(range).value(text), value, "{range}");
     }
 }
