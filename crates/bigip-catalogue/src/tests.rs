@@ -134,6 +134,8 @@ fn a_captured_field_joins_the_reviewed_field_with_its_rest_name() {
              ["connectionLimit","integer","0","optional","read/write"],
              ["generation","integer","","optional","read"],
              ["profiles (ltm/profile)","array_structure","","optional","read/write"],
+             ["appService","string","","optional","read/write"],
+             ["tmPartition","string","Common","optional","read/write"],
              ["/profiles/context","string","all","optional","read/write"],
              ["metadata","array_structure","","optional","read/write"],
              ["connectionLimit","integer","0","optional","read/write"]]}"#;
@@ -167,6 +169,14 @@ fn a_captured_field_joins_the_reviewed_field_with_its_rest_name() {
         .find(|f| &*f.name == "generation")
         .unwrap();
     assert!(generation.device);
+    for (name, to) in [
+        ("app-service", "sys/application/service"),
+        ("tm-partition", "auth/partition"),
+    ] {
+        let found = server.fields.iter().find(|f| &*f.name == name).unwrap();
+        assert_eq!((&*found.form, &*found.to[0]), ("link", to));
+        assert_eq!(found.default, None);
+    }
     let profiles = server
         .fields
         .iter()

@@ -1121,3 +1121,31 @@ fn a_draft_takes_the_words_of_a_field_beside_its_form() {
     );
     assert_eq!(entry.value("pool"), None);
 }
+
+/// The device deletes an object with the application service that made it.
+#[test]
+fn an_object_of_an_application_service_does_not_hold_it() {
+    let schema = Schema::new([
+        KindSchema::new("sys application service"),
+        KindSchema::new("ltm pool")
+            .field(Field::new(
+                "app-service",
+                Form::link("sys application service"),
+            ))
+            .field(Field::new("notes", Form::link("sys application service"))),
+    ]);
+    let service = "/A/shop.app/shop";
+    for (field, held) in [("app-service", false), ("notes", true)] {
+        let inputs = vec![
+            Input::new("sys application service", service),
+            Input::new("ltm pool", "/A/shop.app/web").word(field, service),
+        ];
+        let view = View::build("east", &schema, Coverage::Everything, inputs).unwrap();
+        let key = ObjectRef::new("sys application service", service);
+        let service = view.get(&key).unwrap();
+        assert_eq!(service.used_by().count(), 1);
+        let mut draft = view.draft();
+        draft.delete(service).unwrap();
+        assert_eq!(draft.check().is_err(), held, "{field}");
+    }
+}
