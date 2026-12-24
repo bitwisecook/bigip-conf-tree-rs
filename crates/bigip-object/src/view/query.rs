@@ -340,7 +340,11 @@ impl<'v> Object<'v> {
     pub fn observation(self) -> Option<&'v Observation> {
         match self.parent() {
             None => self.view.observation(self.reference()),
-            Some(owner) => owner.observation()?.parts.get(self.name()?),
+            // Two kinds of parts can have one name, so the key decides.
+            Some(owner) => {
+                let mut parts = owner.observation()?.parts.values();
+                parts.find(|part| part.key == *self.reference())
+            }
         }
     }
 
