@@ -380,7 +380,9 @@ impl Draft {
         Ok(self.handle(id))
     }
 
-    /// Set a field that is not a link.
+    /// Set a field that is not a link, or a field of any form to one of the
+    /// words in its [`keywords`](Field::keywords). A word replaces the links of
+    /// the field. In a list, the words are for its items.
     ///
     /// # Errors
     /// Refuses an unknown field, or a value that does not fit it.
@@ -392,7 +394,8 @@ impl Draft {
     ) -> Result<(), EditError> {
         let (id, value) = (self.own(object)?, value.into());
         let known = self.field(id, field)?;
-        if !known.form.accepts(&value) {
+        let is_word = known.takes_word(&value);
+        if !is_word && !known.form.accepts(&value) {
             return Err(EditError::WrongValue {
                 field: field.into(),
                 value,
@@ -400,7 +403,12 @@ impl Draft {
         }
         let name = known.name.clone();
         self.given.insert((id, name.clone()));
-        self.edit(id).values.insert(name, value);
+        let node = self.edit(id);
+        if is_word {
+            node.links
+                .retain(|link| link.field != name || link.via != Via::Field);
+        }
+        node.values.insert(name, value);
         Ok(())
     }
 
@@ -425,7 +433,13 @@ impl Draft {
             return Err(self.wrong_link(field, known.form.targets(), &targets));
         }
         let name = known.name.clone();
-        let links = &mut self.edit(id).links;
+        let word = self.node(id).and_then(|node| node.values.get(&name));
+        let was_word = word.is_some_and(|value| known.takes_word(value));
+        let node = self.edit(id);
+        if was_word {
+            node.values.remove(&name);
+        }
+        let links = &mut node.links;
         links.retain(|link| link.field != name || link.via != Via::Field);
         links.extend(targets.into_iter().map(|target| Link {
             field: name.clone(),

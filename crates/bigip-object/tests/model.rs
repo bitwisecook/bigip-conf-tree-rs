@@ -1034,3 +1034,61 @@ fn a_list_reads_each_word_as_its_item() {
     assert!(addresses.accepts(&Value::List(vec![address("192.0.2.1"), "ALL".into()])));
     assert!(!addresses.accepts(&Value::List(vec![7.into()])));
 }
+
+#[test]
+fn a_draft_takes_the_words_of_a_field_beside_its_form() {
+    let kind = KindSchema::new("ltm virtual")
+        .field(Field::new("mask", Form::Address).keywords(&["none"]))
+        .field(Field::new("mirror", Form::Flag).keywords(&["auto"]))
+        .field(Field::new("timeout", Form::Integer).keywords(&["immediate", "indefinite"]))
+        .field(Field::new("pool", Form::link("ltm pool")).keywords(&["none"]))
+        .field(Field::new("modes", Form::List(Item::Text)).keywords(&["alpn"]));
+    let schema = Schema::new([kind, KindSchema::new("ltm pool")]);
+    let inputs = vec![
+        Input::new("ltm virtual", "/A/one").word("pool", "/A/web"),
+        Input::new("ltm pool", "/A/web"),
+    ];
+    let view = View::build("east", &schema, Coverage::Everything, inputs).unwrap();
+    let one = view.get(&ObjectRef::new("ltm virtual", "/A/one")).unwrap();
+    let pool = view.get(&ObjectRef::new("ltm pool", "/A/web")).unwrap();
+    let mut draft = view.draft();
+
+    for (field, word) in [
+        ("mask", "none"),
+        ("mirror", "auto"),
+        ("timeout", "indefinite"),
+    ] {
+        draft.set(one, field, word).unwrap();
+        let entry = draft.entry(one).unwrap();
+        assert_eq!(entry.value(field), Some(&word.into()));
+    }
+    draft.set(one, "timeout", 30).unwrap();
+    for (field, word) in [
+        ("mask", "auto"),
+        ("mirror", "none"),
+        ("timeout", "30"),
+        ("pool", "/A/web"),
+        ("modes", "alpn"),
+    ] {
+        let refused = draft.set(one, field, word);
+        assert!(
+            matches!(refused, Err(EditError::WrongValue { .. })),
+            "{field}"
+        );
+    }
+
+    // A word replaces the link, and a link replaces the word.
+    draft.set(one, "pool", "none").unwrap();
+    assert!(draft.entry(one).unwrap().link("pool").is_err());
+    draft.delete(pool).unwrap();
+    assert_eq!(draft.check(), Ok(()));
+    let mut draft = view.draft();
+    draft.set(one, "pool", "none").unwrap();
+    draft.link(one, "pool", [pool]).unwrap();
+    let entry = draft.entry(one).unwrap();
+    assert_eq!(
+        entry.link("pool").unwrap().name().as_deref(),
+        Some("/A/web")
+    );
+    assert_eq!(entry.value("pool"), None);
+}

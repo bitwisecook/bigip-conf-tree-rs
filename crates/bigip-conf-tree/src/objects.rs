@@ -18,7 +18,9 @@ use bigip_object::{
 use crate::merge::merge_definitions;
 use crate::parser::{
     header::{ObjectTypeIndex, parse_generic_header},
-    helpers::{parse_list_block, parse_property_occurrences, scan_blocks, unquote},
+    helpers::{
+        Property, parse_list_block, parse_properties_of, scan_blocks, text_after_quote, unquote,
+    },
 };
 
 /// What one piece of configuration text holds.
@@ -30,6 +32,37 @@ pub struct ReadObjects {
     /// Whether all of the text was understood. If not, an object may be missing,
     /// so nothing can be proved from what is absent.
     pub complete: bool,
+    /// The objects that are not in `inputs`, because a value has no clear end.
+    pub problems: Vec<TextProblem>,
+}
+
+/// An object that the reader left out: text follows the quotation mark that
+/// ends a value, so the text before that mark can be only a part of the value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextProblem {
+    /// The kind of the object.
+    pub kind: Kind,
+    /// The full name of the object.
+    pub name: Box<str>,
+    /// The property with the value, such as `description`.
+    pub property: Box<str>,
+    /// The line of the text, where the first is 1.
+    pub line: usize,
+    /// The file, if the caller named it.
+    pub file: Option<Arc<str>>,
+}
+
+impl std::fmt::Display for TextProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(file) = &self.file {
+            write!(f, "{file}, ")?;
+        }
+        write!(
+            f,
+            "line {}: text follows the closing quotation mark of {} in {} {}",
+            self.line, self.property, self.kind, self.name
+        )
+    }
 }
 
 /// Read every object in configuration text.
@@ -51,6 +84,7 @@ pub(crate) fn read_definitions(source: &str, folder: &str, schema: &Schema) -> R
         TYPES.get_or_init(|| ObjectTypeIndex::build(tcl_registry::bigip::default_registry()));
     let (blocks, mut complete) = scan_blocks(source, |_| {});
     let mut inputs = Vec::with_capacity(blocks.len());
+    let mut problems = vec![];
     for block in blocks {
         let Some((module, object_type, name)) = parse_generic_header(&block.header, types) else {
             complete = false;
@@ -81,16 +115,66 @@ pub(crate) fn read_definitions(source: &str, folder: &str, schema: &Schema) -> R
                 input.code_names = irules(&module).then(|| code_names(&module, text));
                 input.code = Some(text.into());
             }
-            Some(known) => complete &= read_body(&mut input, known, &block.body, schema, folder),
+            Some(known) => {
+                let mut reader = Reader {
+                    schema,
+                    folder,
+                    complete: true,
+                    unclear: None,
+                };
+                let start = block.start_offset + 1;
+                reader.body(&mut input, known, &block.header, &block.body, start);
+                complete &= reader.complete;
+                if let Some((property, place)) = reader.unclear {
+                    problems.push(problem(&input, property, source, place));
+                    continue;
+                }
+            }
             None => {
-                for property in parse_property_occurrences(&block.body) {
+                let (properties, after) = parse_properties_of(&block.header, &block.body);
+                if let Some(after) = after.filter(|_| !is_code(&input.kind)) {
+                    let property = holder(&properties, after);
+                    let place = block.start_offset + 1 + after;
+                    problems.push(problem(&input, property, source, place));
+                    continue;
+                }
+                for property in properties {
                     keep(&mut input, &property.key, &property.value);
                 }
             }
         }
         inputs.push(input);
     }
-    ReadObjects { inputs, complete }
+    ReadObjects {
+        inputs,
+        complete: complete && problems.is_empty(),
+        problems,
+    }
+}
+
+fn problem(input: &Input, property: Box<str>, source: &str, place: usize) -> TextProblem {
+    TextProblem {
+        kind: input.kind.clone(),
+        name: input.name.clone().unwrap_or_default(),
+        property,
+        line: 1 + source[..place].bytes().filter(|b| *b == b'\n').count(),
+        file: None,
+    }
+}
+
+/// The property whose value ends at `end`.
+fn holder(properties: &[Property], end: usize) -> Box<str> {
+    let found = properties.iter().find(|p| p.value_end == Some(end));
+    found.map_or("", |p| &p.key).into()
+}
+
+/// Whether the body of a stanza is Tcl code, where text can follow a closing
+/// quotation mark, also if the schema does not describe the kind.
+fn is_code(kind: &Kind) -> bool {
+    matches!(
+        kind.as_str(),
+        "ltm rule" | "gtm rule" | "pem irule" | "cli script"
+    )
 }
 
 /// Several configuration files of one device, read as one view.
@@ -101,6 +185,8 @@ pub struct ReadView {
     /// Whether all of the text was understood. If not, the view proves
     /// nothing from what is absent.
     pub complete: bool,
+    /// The objects that the view does not have, with the line of each.
+    pub problems: Vec<TextProblem>,
 }
 
 /// Read configuration files, as `(file, text)` in the order in which BIG-IP
@@ -113,9 +199,11 @@ pub fn read_view(authority: &str, files: &[(&str, &str)]) -> Result<ReadView, Bu
     let schema = crate::ltm::schema();
     let mut inputs = vec![];
     let mut complete = true;
+    let mut problems = vec![];
     for (file, text) in files {
         let read = read_objects(text, "/Common", &schema).in_file(file);
         complete &= read.complete;
+        problems.extend(read.problems);
         inputs.extend(read.inputs);
     }
     let coverage = if complete {
@@ -125,11 +213,16 @@ pub fn read_view(authority: &str, files: &[(&str, &str)]) -> Result<ReadView, Bu
     };
     let inputs = merge_definitions(inputs, &schema);
     let view = View::build(authority, &schema, coverage, inputs)?;
-    Ok(ReadView { view, complete })
+    Ok(ReadView {
+        view,
+        complete,
+        problems,
+    })
 }
 
 impl ReadObjects {
-    /// Name the file that the text came from, in the span of each object.
+    /// Name the file that the text came from, in the span of each object and in
+    /// each problem.
     #[must_use]
     pub fn in_file(mut self, file: &str) -> Self {
         let file: Arc<str> = file.into();
@@ -139,6 +232,9 @@ impl ReadObjects {
                 span.file = Some(file.clone());
             }
             stack.extend(input.parts.iter_mut());
+        }
+        for problem in &mut self.problems {
+            problem.file = Some(file.clone());
         }
         self
     }
@@ -242,103 +338,139 @@ fn keep(input: &mut Input, key: &str, value: &str) {
     values.push(value.into());
 }
 
-fn read_body(
-    input: &mut Input,
-    known: &KindSchema,
-    body: &str,
-    schema: &Schema,
-    folder: &str,
-) -> bool {
-    let mut complete = true;
-    for property in parse_property_occurrences(body) {
-        let (key, value) = (property.key.as_str(), property.value.as_str());
-        let Some((field, means)) = find(known, key) else {
-            keep(input, key, value);
-            continue;
-        };
-        let name = field.name.as_ref();
-        // tmsh writes `bundle-certificates none` for every certificate file,
-        // also for a bundle. Such a word states nothing.
-        if field.not_in_text {
-            input.not_given.insert(name.into());
-            continue;
+/// Reads the body of one object and of its parts.
+struct Reader<'a> {
+    schema: &'a Schema,
+    folder: &'a str,
+    complete: bool,
+    /// The first property whose value has no clear end, and the place in the
+    /// source.
+    unclear: Option<(Box<str>, usize)>,
+}
+
+impl Reader<'_> {
+    fn body(
+        &mut self,
+        input: &mut Input,
+        known: &KindSchema,
+        header: &str,
+        body: &str,
+        start: usize,
+    ) {
+        let folder = self.folder;
+        let (properties, after) = parse_properties_of(header, body);
+        if let Some(after) = after {
+            self.unclear
+                .get_or_insert_with(|| (holder(&properties, after), start + after));
+            return;
         }
-        match &field.form {
-            Form::Parts(kind) => {
-                *input.collections.entry(name.into()).or_default() += 1;
-                // `all-properties` writes `none` for a list with no parts.
-                if value == "none" {
-                    continue;
-                }
-                let (blocks, all) = scan_blocks(inside(value), |_| {});
-                complete &= all;
-                for block in blocks {
-                    let header = unquote(&block.header).to_string();
-                    let named_after = schema.get(kind).is_some_and(|k| k.named_after.is_some());
-                    // A part named after a link has a path. tmsh writes it
-                    // relative to its current folder, as it writes the object.
-                    let header = if named_after {
-                        let header = if header.starts_with('/') {
-                            header
-                        } else {
-                            format!("{}/{header}", folder.trim_end_matches('/'))
-                        };
-                        port_number(&header)
-                    } else {
-                        header
-                    };
-                    let mut part = Input::new(kind.clone(), &header);
-                    match schema.get(kind) {
-                        Some(known) => {
-                            complete &= read_body(&mut part, known, &block.body, schema, folder);
-                        }
-                        None => part.unread.push(block.body.into()),
+        for property in properties {
+            let place = start + property.value_start.unwrap_or_default();
+            let (key, value) = (property.key.as_str(), property.value.as_str());
+            let Some((field, means)) = find(known, key) else {
+                keep(input, key, value);
+                continue;
+            };
+            let name = field.name.as_ref();
+            // tmsh writes `bundle-certificates none` for every certificate file,
+            // also for a bundle. Such a word states nothing.
+            if field.not_in_text {
+                input.not_given.insert(name.into());
+                continue;
+            }
+            if matches!(field.form, Form::Links(_) | Form::List(_))
+                && value.starts_with('{')
+                && let Some(after) = text_after_quote(value)
+            {
+                self.unclear
+                    .get_or_insert_with(|| (key.into(), place + after));
+                return;
+            }
+            match &field.form {
+                Form::Parts(kind) => {
+                    *input.collections.entry(name.into()).or_default() += 1;
+                    // `all-properties` writes `none` for a list with no parts.
+                    if value == "none" {
+                        continue;
                     }
-                    input.parts.push(part);
+                    self.parts(input, kind, value, place);
                 }
-            }
-            Form::Links(_) if value.starts_with('{') => {
-                let names = parse_list_block(value).into_iter();
-                let names = names.map(|name| full(&plain(&name), folder).into());
-                input.lists.insert(name.into(), names.collect());
-            }
-            Form::List(_) if let Some(words) = words(value) => {
-                input.lists.insert(name.into(), words);
-            }
-            Form::Flag if value.is_empty() => {
-                input.words.insert(name.into(), means.to_string().into());
-            }
-            Form::Link(_) => {
-                input
-                    .words
-                    .insert(name.into(), full(&plain(value), folder).into());
-            }
-            Form::Monitors(_) => {
-                let words = plain(value);
-                let words = words.split_whitespace().map(|word| match word {
-                    "and" | "min" | "of" | "{" | "}" | "none" | "default" => word.to_owned(),
-                    word if word.bytes().all(|byte| byte.is_ascii_digit()) => word.to_owned(),
-                    word => full(word, folder),
-                });
-                input
-                    .words
-                    .insert(name.into(), words.collect::<Vec<_>>().join(" ").into());
-            }
-            Form::Endpoint(_) => {
-                let value = full(&plain(value), folder);
-                input.words.insert(name.into(), port_number(&value).into());
-            }
-            _ => {
-                let value = if is_verbatim(&input.kind, name) {
-                    unquote(value).to_owned()
-                } else {
-                    plain(value)
-                };
-                input.words.insert(name.into(), value.into());
+                Form::Links(_) if value.starts_with('{') => {
+                    let names = parse_list_block(value).into_iter();
+                    let names = names.map(|name| full(&plain(&name), folder).into());
+                    input.lists.insert(name.into(), names.collect());
+                }
+                Form::List(_) if let Some(words) = words(value) => {
+                    input.lists.insert(name.into(), words);
+                }
+                Form::Flag if value.is_empty() => {
+                    input.words.insert(name.into(), means.to_string().into());
+                }
+                Form::Link(_) => {
+                    input
+                        .words
+                        .insert(name.into(), full(&plain(value), folder).into());
+                }
+                Form::Monitors(_) => {
+                    let words = plain(value);
+                    let words = words.split_whitespace().map(|word| match word {
+                        "and" | "min" | "of" | "{" | "}" | "none" | "default" => word.to_owned(),
+                        word if word.bytes().all(|byte| byte.is_ascii_digit()) => word.to_owned(),
+                        word => full(word, folder),
+                    });
+                    input
+                        .words
+                        .insert(name.into(), words.collect::<Vec<_>>().join(" ").into());
+                }
+                Form::Endpoint(_) => {
+                    let value = full(&plain(value), folder);
+                    input.words.insert(name.into(), port_number(&value).into());
+                }
+                _ => {
+                    let value = if is_verbatim(&input.kind, name) {
+                        unquote(value).to_owned()
+                    } else {
+                        plain(value)
+                    };
+                    input.words.insert(name.into(), value.into());
+                }
             }
         }
     }
-    complete
+
+    /// Read the parts in a value, one for each block in its braces.
+    fn parts(&mut self, input: &mut Input, kind: &Kind, value: &str, start: usize) {
+        let (schema, folder) = (self.schema, self.folder);
+        let (blocks, all) = scan_blocks(inside(value), |_| {});
+        self.complete &= all;
+        for block in blocks {
+            let header = plain(&block.header);
+            let named_after = schema.get(kind).is_some_and(|k| k.named_after.is_some());
+            // A part named after a link has a path. tmsh writes it
+            // relative to its current folder, as it writes the object.
+            let header = if named_after {
+                let header = if header.starts_with('/') {
+                    header
+                } else {
+                    format!("{}/{header}", folder.trim_end_matches('/'))
+                };
+                port_number(&header)
+            } else {
+                header
+            };
+            let mut part = Input::new(kind.clone(), &header);
+            match schema.get(kind) {
+                Some(known) => {
+                    // The offsets of a block are those of the text in the braces.
+                    let start =
+                        start + usize::from(value.starts_with('{')) + block.start_offset + 1;
+                    self.body(&mut part, known, &block.header, &block.body, start);
+                }
+                None => part.unread.push(block.body.into()),
+            }
+            input.parts.push(part);
+        }
+    }
 }
 
 /// The properties that tmsh writes before the code of a code stanza, each on
@@ -528,6 +660,105 @@ mod tests {
         let read = read_objects(source, "/Common", &schema());
         assert!(read.complete);
         View::build("text", &schema(), Coverage::Everything, read.inputs).unwrap()
+    }
+
+    #[test]
+    fn a_database_variable_ends_at_the_last_quotation_mark_of_its_line() {
+        let source = "sys db tmm.http.p3p {\n    default-value \"a\"b\"\n    value \"CP=\"{}\"\"\n}\n\
+                      sys db ui.text {\n    value \"\"\n}\n";
+        let kind = KindSchema::new("sys db")
+            .field(Field::new("value", Form::Text))
+            .field(Field::new("default-value", Form::Text));
+        for schema in [schema(), Schema::new([kind])] {
+            let described = schema.get(&Kind::new("sys db")).is_some();
+            let read = read_objects(source, "/Common", &schema);
+            assert!(read.complete);
+            assert_eq!(read.inputs.len(), 2);
+            let value = |input: &Input, name: &str| {
+                if described {
+                    input.words[name].to_string()
+                } else {
+                    unquote(&input.lists[name][0]).to_owned()
+                }
+            };
+            assert_eq!(value(&read.inputs[0], "value"), "CP=\"{}\"");
+            assert_eq!(value(&read.inputs[0], "default-value"), "a\"b");
+            assert_eq!(value(&read.inputs[1], "value"), "");
+        }
+    }
+
+    #[test]
+    fn text_after_a_closing_quotation_mark_is_a_problem_with_its_line() {
+        let good = "ltm pool /Common/good {\n    description \"a \\\"b\\\" c\"\n}\n";
+        let member = "ltm pool /Common/p {\n    members {\n        /Common/a:80 {\n            node \"x\"y\n        }\n    }\n}\n";
+        for (bad, property, line) in [
+            (
+                "ltm pool /Common/p {\n    description \"a \"b\" c\"\n}\n",
+                "description",
+                5,
+            ),
+            (
+                "ltm pool /Common/p {\n    description \"a \"b\"\n}\n",
+                "description",
+                5,
+            ),
+            (
+                "ltm pool /Common/p {\n    description \"a\" b\"\n}\n",
+                "description",
+                5,
+            ),
+            (
+                "ltm other /Common/p {\n    text \"two\nlines\"x\n}\n",
+                "text",
+                6,
+            ),
+            (
+                "ltm virtual /Common/p {\n    rules { \"a\"b }\n}\n",
+                "rules",
+                5,
+            ),
+            (member, "node", 7),
+        ] {
+            let read = read_objects(&format!("{good}{bad}"), "/Common", &schema());
+            assert!(!read.complete, "{bad}");
+            assert_eq!(read.inputs.len(), 1, "{bad}");
+            assert_eq!(&*read.inputs[0].words["description"], "a \"b\" c");
+            let [problem] = read.problems.as_slice() else {
+                panic!("{bad}: {:?}", read.problems)
+            };
+            assert_eq!(
+                (&*problem.property, problem.line),
+                (property, line),
+                "{bad}"
+            );
+            assert_eq!(&*problem.name, "/Common/p");
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_part_has_no_escapes() {
+        let source =
+            "ltm pool /Common/p {\n    members {\n        \"a \\\"b\\\" c\" { }\n    }\n}\n";
+        let mut kinds = schema();
+        kinds = Schema::new(kinds.kinds().cloned().map(|mut kind| {
+            kind.named_after = None;
+            kind
+        }));
+        let read = read_objects(source, "/Common", &kinds);
+        let name = read.inputs[0].parts[0].name.as_deref();
+        assert_eq!(name, Some("a \"b\" c"));
+    }
+
+    #[test]
+    fn code_and_one_line_text_can_have_text_after_a_quotation_mark() {
+        for source in [
+            "ltm rule /Common/r {\nwhen X { log \"a\"$b }\n}\n",
+            "cli script /Common/s {\nset a \"x\"$y\n}\n",
+            "ltm pool /Common/p { description \"a b\" monitor /Common/http }\n",
+        ] {
+            let read = read_objects(source, "/Common", &schema());
+            assert!(read.complete, "{source}: {:?}", read.problems);
+        }
     }
 
     #[test]

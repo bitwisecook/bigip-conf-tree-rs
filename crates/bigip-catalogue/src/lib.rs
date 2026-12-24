@@ -92,6 +92,13 @@ pub enum CompileError {
         /// The values and their inputs.
         values: Vec<(String, String)>,
     },
+    /// A member of a block does not agree with the other records.
+    Member {
+        /// The ID of the member or its block.
+        id: String,
+        /// Why.
+        reason: String,
+    },
 }
 
 impl fmt::Display for CompileError {
@@ -112,6 +119,7 @@ impl fmt::Display for CompileError {
                 }
                 Ok(())
             }
+            Self::Member { id, reason } => write!(f, "{id} is not a member: {reason}"),
         }
     }
 }
@@ -551,17 +559,19 @@ fn rest_properties(facts: &mut Facts, input: &Input) -> Result<(), String> {
             let [rest, kind, default, required, access] = row.as_slice() else {
                 continue;
             };
-            // A row of `/parent/child` is a member of a structure. The
-            // structure is one field, which the model does not read yet.
-            if rest.starts_with('/') {
-                continue;
-            }
+            // A row of `/parent` is a block, and `/parent/child` is a member of
+            // it. The page writes these names in the form of tmsh, so it gives
+            // no REST name.
+            let (record, rest) = match rest.strip_prefix('/') {
+                Some(path) => ("member", path),
+                None => ("field", rest.as_str()),
+            };
             // `rules (ltm/rule)` is a list of links to that kind.
             let (rest, to) = match rest.split_once(" (") {
                 Some((rest, to)) => (rest, to.strip_suffix(')')),
-                None => (rest.as_str(), None),
+                None => (rest, None),
             };
-            if !seen.insert(rest) {
+            if !seen.insert((record, rest)) {
                 continue;
             }
             let field = format!("{id}#{}", kebab(rest));
@@ -573,7 +583,7 @@ fn rest_properties(facts: &mut Facts, input: &Input) -> Result<(), String> {
                 _ => "text",
             };
             let mut fact = |fact: &str, value: &str| {
-                facts.add(Part::Model, "field", &field, fact, value, capture, name);
+                facts.add(Part::Model, record, &field, fact, value, capture, name);
             };
             fact("form", form);
             fact("order", &format!("{:05}", 1000 + order));
@@ -591,7 +601,48 @@ fn rest_properties(facts: &mut Facts, input: &Input) -> Result<(), String> {
                 "write" => fact("write-only", "true"),
                 _ => {}
             }
-            facts.add(Part::Rest, "field", &field, "name", rest, capture, name);
+            if record == "field" {
+                facts.add(Part::Rest, record, &field, "name", rest, capture, name);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check the members of blocks. The record of a member has the path below its
+/// kind as its name, such as `ltm/profile/http#explicit-proxy/tunnel-name`.
+fn check_members(catalogue: &[Record]) -> Result<(), CompileError> {
+    let model = |record: &'static str| {
+        let found = catalogue.iter();
+        found.filter(move |r| r.part == Part::Model && *r.record == *record)
+    };
+    let members: BTreeMap<&str, &Record> = model("member").map(|r| (&*r.id, r)).collect();
+    let mut blocks: BTreeMap<String, &str> = BTreeMap::new();
+    for id in members.keys() {
+        let mut path = *id;
+        while let Some((owner, _)) = path.rsplit_once('/').filter(|(o, _)| o.contains('#')) {
+            let form = members.get(owner).and_then(|r| r.get("form"));
+            if let Some(form) = form.filter(|f| !matches!(*f, "structure" | "block" | "blocks")) {
+                return Err(CompileError::Member {
+                    id: (*id).to_owned(),
+                    reason: format!("{owner} has the form {form:?}, which has no members"),
+                });
+            }
+            blocks.insert(owner.replacen('#', "/", 1), owner);
+            path = owner;
+        }
+    }
+    for field in model("field") {
+        let Some((kind, name)) = field.id.split_once('#') else {
+            continue;
+        };
+        if let Some(block) = blocks.get(kind)
+            && !members.contains_key(format!("{block}/{name}").as_str())
+        {
+            return Err(CompileError::Member {
+                id: (*block).to_owned(),
+                reason: format!("{kind} is a kind of its own, with the other field {name:?}"),
+            });
         }
     }
     Ok(())
@@ -724,6 +775,7 @@ fn merge(facts: &Facts) -> Result<Catalogue, CompileError> {
         }
         out.push(built);
     }
+    check_members(&out)?;
     Ok(Catalogue::new(out))
 }
 
