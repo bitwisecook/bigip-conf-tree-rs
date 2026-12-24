@@ -691,6 +691,54 @@ mod tests {
     }
 
     #[test]
+    fn a_database_variable_is_the_text_between_its_outer_quotation_marks() {
+        let kind = KindSchema::new("sys db").field(Field::new("value", Form::Text));
+        let schema = Schema::new([kind]);
+        for value in [
+            r#"a "b" c\\d"#,
+            r#"a "b" c \ d"#,
+            r#"a "b""#,
+            r#""a""#,
+            r#"a\"#,
+            r#"a\\"#,
+            r#"a "b\"#,
+            r#"a\""#,
+            r#"""#,
+            r"\",
+            "a {",
+            "a }",
+            "}\" {",
+            "# a",
+            " a ",
+            "a ? $b [c]; d",
+            "",
+        ] {
+            for end in ["\n", "\r\n"] {
+                let block = |name: &str, value: &str| {
+                    [
+                        "sys db ",
+                        name,
+                        " {",
+                        end,
+                        "    value \"",
+                        value,
+                        "\"",
+                        end,
+                        "}",
+                        end,
+                    ]
+                    .concat()
+                };
+                let source = block("one", value) + &block("two", "next");
+                let read = read_objects(&source, "/Common", &schema);
+                assert!(read.complete && read.problems.is_empty(), "{value}");
+                let values: Vec<_> = read.inputs.iter().map(|i| &*i.words["value"]).collect();
+                assert_eq!(values, [value, "next"]);
+            }
+        }
+    }
+
+    #[test]
     fn text_after_a_closing_quotation_mark_is_a_problem_with_its_line() {
         let good = "ltm pool /Common/good {\n    description \"a \\\"b\\\" c\"\n}\n";
         let member = "ltm pool /Common/p {\n    members {\n        /Common/a:80 {\n            node \"x\"y\n        }\n    }\n}\n";
