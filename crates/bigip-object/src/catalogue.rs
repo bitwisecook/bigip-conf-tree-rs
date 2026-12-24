@@ -405,7 +405,11 @@ impl Catalogue {
             .collect();
         let mut fields: Vec<_> = names.into_iter().map(|name| self.field(id, name)).collect();
         fields.sort_by_key(|field| (field.order, field.name.clone()));
+        let blocks = self.members(id, "");
         Some(KindEntry {
+            blocks,
+            key: None,
+            ordered: false,
             id: id.into(),
             version: model
                 .and_then(|m| m.get("version"))
@@ -428,11 +432,91 @@ impl Catalogue {
         })
     }
 
+    /// Every nested block that a kind of the catalogue has, at each depth. The
+    /// ID is the path, such as `ltm/profile/http/explicit-proxy`, and `part_of`
+    /// is the kind around it.
+    #[must_use]
+    pub fn blocks(&self) -> Vec<KindEntry> {
+        let mut found = vec![];
+        for record in self.records_of(Part::Model, "member") {
+            let Some((kind, path)) = record.id.split_once('#') else {
+                continue;
+            };
+            let members = self.members(kind, path);
+            if members.is_empty() || !is_block_form(record.get("form")) {
+                continue;
+            }
+            let owner = match path.rsplit_once('/') {
+                Some((owner, _)) => format!("{kind}/{owner}"),
+                None => kind.to_owned(),
+            };
+            let (blocks, fields) = members.into_iter().partition(FieldEntry::is_block);
+            found.push(KindEntry {
+                id: format!("{kind}/{path}").into(),
+                version: 1,
+                reviewed: false,
+                display: record.get("display").map(Into::into),
+                summary: record.get("summary").map(Into::into),
+                family: None,
+                aliases: vec![],
+                part_of: Some(owner.into()),
+                named_after: None,
+                unique: vec![],
+                supplied: false,
+                supplied_names: vec![],
+                tmsh: None,
+                rest: None,
+                tm: None,
+                fields,
+                blocks,
+                key: record.get("key").map(Into::into),
+                ordered: record.flag("ordered") || record.get("key").is_none(),
+            });
+        }
+        found
+    }
+
+    /// The members one level below a block, or below a kind for an empty path.
+    fn members(&self, kind: &str, path: &str) -> Vec<FieldEntry> {
+        let prefix = match path {
+            "" => format!("{kind}#"),
+            path => format!("{kind}#{path}/"),
+        };
+        let names: std::collections::BTreeSet<&str> = self
+            .range(Part::Model, "member", &prefix)
+            .iter()
+            .filter_map(|record| record.id.strip_prefix(&prefix))
+            .filter(|name| !name.contains('/'))
+            .collect();
+        let mut found: Vec<_> = names
+            .into_iter()
+            .map(|name| {
+                let id = format!("{prefix}{name}");
+                let mut field = self.entry("member", &id, name);
+                field.rest.get_or_insert_with(|| camel_case(name).into());
+                let inside = format!("{id}/");
+                let has_members = !self.range(Part::Model, "member", &inside).is_empty();
+                if has_members && is_block_form(Some(&field.form)) {
+                    if *field.form == *"structure" {
+                        field.form = "block".into();
+                    }
+                    field.to = vec![id.replacen('#', "/", 1).into()];
+                }
+                field
+            })
+            .collect();
+        found.sort_by_key(|field| (field.order, field.name.clone()));
+        found
+    }
+
     fn field(&self, kind: &str, name: &str) -> FieldEntry {
-        let id = format!("{kind}#{name}");
-        let model = self.record(Part::Model, "field", &id);
-        let tmsh = self.record(Part::Tmsh, "field", &id);
-        let rest = self.record(Part::Rest, "field", &id);
+        self.entry("field", &format!("{kind}#{name}"), name)
+    }
+
+    fn entry(&self, record: &str, id: &str, name: &str) -> FieldEntry {
+        let model = self.record(Part::Model, record, id);
+        let tmsh = self.record(Part::Tmsh, record, id);
+        let rest = self.record(Part::Rest, record, id);
         let fact = |name: &str| model.and_then(|m| m.get(name)).map(Into::into);
         let native =
             |record: Option<&Record>, fact: &str| record.and_then(|r| r.get(fact)).map(Into::into);
@@ -479,7 +563,9 @@ impl Catalogue {
         let kinds = self.kinds();
         // A family, such as `ltm/monitor/*`, is not a kind of object.
         let objects = kinds.iter().filter(|kind| !kind.id.ends_with('*'));
-        let mut schema = Schema::new(objects.map(KindEntry::schema));
+        let blocks = self.blocks();
+        let described = objects.chain(&blocks).map(KindEntry::schema);
+        let mut schema = Schema::new(described);
         schema.supplied = kinds
             .iter()
             .filter(|kind| kind.supplied)
@@ -675,6 +761,32 @@ pub struct KindEntry {
     pub tm: Option<Box<str>>,
     /// The fields, in their order.
     pub fields: Vec<FieldEntry>,
+    /// The nested blocks, and any other property that only a record of a block
+    /// member describes. See [`Catalogue::blocks`] for the fields in a block.
+    pub blocks: Vec<FieldEntry>,
+    /// For a block in a list: the member that tells the blocks apart. Without
+    /// one, the position does.
+    pub key: Option<Box<str>>,
+    /// For a block in a list: the order counts. It always does without a key.
+    pub ordered: bool,
+}
+
+/// Whether a member with this form can have members of its own. A public table
+/// says `structure` for one block and for a list of them.
+fn is_block_form(form: Option<&str>) -> bool {
+    matches!(form, Some("structure" | "block" | "blocks"))
+}
+
+/// The REST name of a tmsh name, such as `tunnelName` for `tunnel-name`.
+fn camel_case(name: &str) -> String {
+    let mut words = name.split('-');
+    let mut rest = words.next().unwrap_or_default().to_owned();
+    for word in words {
+        let mut letters = word.chars();
+        rest.extend(letters.next().map(|first| first.to_ascii_uppercase()));
+        rest.push_str(letters.as_str());
+    }
+    rest
 }
 
 impl KindEntry {
@@ -715,6 +827,15 @@ impl KindEntry {
                 schema = schema.field(built);
             }
         }
+        for block in &self.blocks {
+            if schema.get(&block.name).is_none()
+                && let Some(block) = block.schema()
+            {
+                schema = schema.field(block);
+            }
+        }
+        schema.key = self.key.as_deref().map(Arc::from);
+        schema.ordered = self.ordered;
         schema.named_after = self.named_after.as_deref().map(Arc::from);
         schema.unique = self
             .unique
@@ -778,6 +899,12 @@ pub struct FieldEntry {
 }
 
 impl FieldEntry {
+    /// Whether the field holds nested blocks whose members are known.
+    #[must_use]
+    pub fn is_block(&self) -> bool {
+        matches!(&*self.form, "block" | "blocks")
+    }
+
     /// The form of the model, or `None` for a form that the model does not
     /// read, such as code.
     #[must_use]
@@ -803,6 +930,8 @@ impl FieldEntry {
             }),
             "monitors" => Form::Monitors(to()),
             "parts" => Form::Parts(Kind::new(self.to.first()?)),
+            "block" => Form::Block(Kind::new(self.to.first()?)),
+            "blocks" => Form::Blocks(Kind::new(self.to.first()?)),
             _ => return None,
         })
     }

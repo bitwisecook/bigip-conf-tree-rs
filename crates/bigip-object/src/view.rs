@@ -140,6 +140,8 @@ struct Inner {
     references: Vec<ObjectRef>,
     index: HashMap<ObjectRef, NodeId>,
     parts: Vec<Vec<NodeId>>,
+    /// For each link in a nested block, the object around it and the path.
+    held: HashMap<(NodeId, Arc<str>), (NodeId, Box<str>)>,
     users: Vec<Vec<NodeId>>,
     indexes: query::Indexes,
     /// The facts of the load, with their sources, by key. A present object
@@ -241,6 +243,7 @@ impl View {
             references: Vec::with_capacity(nodes.len()),
             index: HashMap::with_capacity(nodes.len()),
             parts: vec![vec![]; nodes.len()],
+            held: HashMap::new(),
             users: vec![vec![]; nodes.len()],
             indexes: query::Indexes::default(),
             observations: BTreeMap::new(),
@@ -257,6 +260,13 @@ impl View {
             let node = &inner.nodes[id.index()];
             if let Some(parent) = node.parent {
                 inner.parts[parent.index()].push(id);
+            }
+            if node.block.is_some() {
+                for link in &node.links {
+                    let (owner, path) = inner.holder(id, &link.field);
+                    let place = (id, link.field.clone());
+                    inner.held.insert(place, (owner, path.into()));
+                }
             }
             for link in &node.links {
                 if let Target::Object(target) = link.target {
@@ -425,9 +435,11 @@ impl View {
         found.map(|&id| Object { view: self, id })
     }
 
-    /// Every object, including parts, in order of kind and name.
+    /// Every object, including parts, in order of kind and name. A nested block
+    /// is not an object: see [`Object::blocks`].
     pub fn objects(&self) -> impl Iterator<Item = Object<'_>> {
-        self.ids().into_iter().map(|id| Object { view: self, id })
+        let objects = self.ids().into_iter().map(|id| Object { view: self, id });
+        objects.filter(|object| object.node().block.is_none())
     }
 
     /// Start changing a copy. The view itself does not change.
@@ -583,8 +595,19 @@ impl<'v> Object<'v> {
 
     /// Objects that are part of it, such as a pool's members.
     pub fn parts(self) -> impl Iterator<Item = Self> + use<'v> {
-        let parts = self.view.parts_of(self.id);
-        parts.iter().map(move |&id| self.at(id))
+        let parts = self.view.parts_of(self.id).iter();
+        parts
+            .map(move |&id| self.at(id))
+            .filter(|part| part.node().block.is_none())
+    }
+
+    /// The nested blocks that a field holds, in order. A field with one block,
+    /// such as the `explicit-proxy` of an HTTP profile, gives at most one.
+    pub fn blocks(self, field: &str) -> impl Iterator<Item = Self> + use<'v, '_> {
+        let inside = self.view.parts_of(self.id).iter();
+        inside
+            .map(move |&id| self.at(id))
+            .filter(move |block| block.node().block.as_deref() == Some(field))
     }
 
     /// A field that is not a link, if it is set.
@@ -637,10 +660,17 @@ impl<'v> Object<'v> {
             let links = self.view.0.nodes[user.index()].links.iter();
             links
                 .filter(move |link| link.target == Target::Object(self.id))
-                .map(move |link| Use {
-                    object: self.at(user),
-                    field: &link.field,
-                    via: link.via,
+                .map(move |link| {
+                    let held = &self.view.0.held;
+                    let (object, field) = match held.get(&(user, link.field.clone())) {
+                        Some((owner, path)) => (*owner, &**path),
+                        None => (user, &*link.field),
+                    };
+                    Use {
+                        object: self.at(object),
+                        field,
+                        via: link.via,
+                    }
                 })
         })
     }
@@ -690,9 +720,10 @@ impl fmt::Debug for Object<'_> {
 /// One use of an object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Use<'v> {
-    /// What uses it.
+    /// What uses it. For a link in a nested block, the object around it.
     pub object: Object<'v>,
-    /// The field that holds the link.
+    /// The field that holds the link, or its path, such as
+    /// `explicit-proxy.tunnel-name`.
     pub field: &'v str,
     /// How the link was found.
     pub via: Via,
@@ -838,10 +869,12 @@ fn flatten(
         }
         let id = NodeId::at(nodes.len());
         let parts = std::mem::take(&mut input.parts);
+        let blocks = std::mem::take(&mut input.blocks);
         nodes.push(Node {
             kind: input.kind.clone(),
             name: input.name.clone().map_or(Name::Nameless, Name::Given),
             parent,
+            block: None,
             values: BTreeMap::new(),
             links: vec![],
             repeated,
@@ -849,7 +882,33 @@ fn flatten(
         });
         read.push(input);
         flatten(parts, schema, Some(id), nodes, read);
+        flatten_blocks(blocks, schema, id, nodes, read);
     }
+}
+
+/// Give every nested block a position, in the order of the source.
+fn flatten_blocks(
+    blocks: BTreeMap<Box<str>, Vec<Input>>,
+    schema: &Schema,
+    parent: NodeId,
+    nodes: &mut Vec<Node>,
+    read: &mut Vec<Input>,
+) {
+    for (field, blocks) in blocks {
+        for block in blocks {
+            let id = nodes.len();
+            flatten(vec![block], schema, Some(parent), nodes, read);
+            nodes[id].block = Some(field.clone());
+        }
+    }
+}
+
+/// Whether the source gave a field as nested blocks.
+fn nodes_of_block(nodes: &[Node], id: NodeId, field: &str) -> bool {
+    nodes[id.index() + 1..]
+        .iter()
+        .take_while(|node| node.parent.is_some_and(|parent| parent >= id))
+        .any(|node| node.parent == Some(id) && node.block.as_deref() == Some(field))
 }
 
 /// The field of text that has no field name.
@@ -960,6 +1019,16 @@ impl<'n> Names<'n> {
             // A source leaves out a default. The schema gives it back.
             let word = input.words.remove(&*field.name);
             let list = input.lists.remove(&*field.name);
+            // The view has the blocks themselves, so their text is not searched.
+            if field.form.block().is_some() {
+                if nodes_of_block(nodes, id, &field.name) {
+                    input.lists.remove(&*field.rest);
+                } else {
+                    let unread = list.into_iter().flatten().chain(word);
+                    input.unread.extend(unread);
+                }
+                continue;
+            }
             if let (Form::List(item), Some(words)) = (&field.form, &list) {
                 let words = words.iter().map(|word| item.read(word)).collect();
                 values.insert(field.name.clone(), Value::List(words));

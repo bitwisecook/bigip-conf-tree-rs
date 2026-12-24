@@ -100,6 +100,12 @@ pub enum Form {
     Monitors(Vec<Kind>),
     /// Objects that are part of this one.
     Parts(Kind),
+    /// One nested block, such as the `explicit-proxy` of an HTTP profile. Its
+    /// kind describes the fields in it.
+    Block(Kind),
+    /// Nested blocks in order. The field that the kind names as its `key` tells
+    /// them apart, or their position, which starts at 0.
+    Blocks(Kind),
 }
 
 impl Form {
@@ -107,6 +113,15 @@ impl Form {
     #[must_use]
     pub fn link(kind: &str) -> Self {
         Self::Link(vec![Kind::new(kind)])
+    }
+
+    /// The kind of the nested blocks that the field holds.
+    #[must_use]
+    pub fn block(&self) -> Option<&Kind> {
+        match self {
+            Self::Block(kind) | Self::Blocks(kind) => Some(kind),
+            _ => None,
+        }
     }
 
     /// The kinds that the field can point to. Empty for other fields.
@@ -337,6 +352,12 @@ pub struct KindSchema {
     /// Every kind that can use this one, once somebody has reviewed the list.
     /// Until then only a whole configuration proves that nothing uses it.
     pub users: Option<Vec<Kind>>,
+    /// For a block in a list: the field that tells the blocks apart. Without
+    /// one, the position does.
+    pub key: Option<Arc<str>>,
+    /// For a block in a list: the order of the blocks counts. It always does
+    /// without a key.
+    pub ordered: bool,
 }
 
 impl KindSchema {
@@ -350,6 +371,8 @@ impl KindSchema {
             unique: vec![],
             code: None,
             users: None,
+            key: None,
+            ordered: false,
         }
     }
 

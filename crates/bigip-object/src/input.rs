@@ -25,6 +25,9 @@ pub struct Input {
     pub lists: BTreeMap<Box<str>, Vec<Box<str>>>,
     /// Objects that are part of this one.
     pub parts: Vec<Input>,
+    /// The nested blocks of each field, in the order of the source. The name of
+    /// a block in a list is its key or its position.
+    pub blocks: BTreeMap<Box<str>, Vec<Input>>,
     /// How many times the source stated each collection of parts, such as the
     /// members of a pool. An absent name means that the source left the
     /// collection out. More than one statement is ambiguous.
@@ -79,6 +82,7 @@ impl Input {
             words: BTreeMap::new(),
             lists: BTreeMap::new(),
             parts: vec![],
+            blocks: BTreeMap::new(),
             collections: BTreeMap::new(),
             code: None,
             unread: vec![],

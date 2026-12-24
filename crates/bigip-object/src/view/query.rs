@@ -27,6 +27,9 @@ impl Indexes {
     pub(super) fn new(inner: &Inner) -> Self {
         let mut indexes = Self::default();
         for (index, node) in inner.nodes.iter().enumerate() {
+            if node.block.is_some() {
+                continue;
+            }
             let id = NodeId::at(index);
             indexes.kinds.entry(node.kind.clone()).or_default().push(id);
             let mut top = id;
@@ -342,8 +345,10 @@ impl<'v> Object<'v> {
             None => self.view.observation(self.reference()),
             // Two kinds of parts can have one name, so the key decides.
             Some(owner) => {
-                let mut parts = owner.observation()?.parts.values();
-                parts.find(|part| part.key == *self.reference())
+                let owner = owner.observation()?;
+                let blocks = owner.blocks.values().flatten();
+                let mut inside = owner.parts.values().chain(blocks);
+                inside.find(|part| part.key == *self.reference())
             }
         }
     }
@@ -465,6 +470,7 @@ impl<'v> Object<'v> {
                 let parts: Vec<_> = object
                     .parts()
                     .filter(|part| part.kind().as_str().rsplit(' ').next() == Some(step))
+                    .chain(object.blocks(step))
                     .map(Ok)
                     .collect();
                 let links: Vec<_> = object
@@ -490,7 +496,9 @@ impl<'v> Object<'v> {
     fn is_part_field(self, step: &str) -> bool {
         let schema = self.view.schema();
         let field = schema.get(self.kind()).and_then(|k| k.get(step));
-        field.is_some_and(|field| matches!(field.form, crate::Form::Parts(_)))
+        field.is_some_and(|field| {
+            matches!(field.form, crate::Form::Parts(_)) || field.form.block().is_some()
+        })
     }
 
     /// Each object reachable from this one, one time, with the steps to it. A
@@ -518,7 +526,8 @@ impl<'v> Object<'v> {
                             next.push((target, Some(link.field)));
                         }
                     }
-                    next.extend(object.parts().map(|part| (part, None)));
+                    let inside = object.view.parts_of(object.id).iter();
+                    next.extend(inside.map(|&id| (object.at(id), None)));
                 }
                 Direction::UsedBy => {
                     next.extend(

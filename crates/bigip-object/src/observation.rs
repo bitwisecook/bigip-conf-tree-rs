@@ -21,6 +21,9 @@ pub struct Observation {
     pub fields: BTreeMap<Box<str>, FieldState>,
     /// Each part by its key, such as each member of a pool by full name.
     pub parts: BTreeMap<Box<str>, Observation>,
+    /// The nested blocks of each field, in order. Each has the key of a part
+    /// without a name, or with its key or position as the name.
+    pub blocks: BTreeMap<Box<str>, Vec<Observation>>,
     /// Where the facts came from.
     pub provenance: Provenance,
     /// The apply cycle of an owner, such as an access profile: the version
@@ -112,6 +115,7 @@ impl Observation {
             presence: Presence::Present,
             fields: BTreeMap::new(),
             parts: BTreeMap::new(),
+            blocks: BTreeMap::new(),
             provenance,
             activation: None,
             sources: BTreeMap::new(),
@@ -160,6 +164,12 @@ impl Observation {
                 .parts
                 .iter()
                 .all(|(name, part)| other.parts.get(name).is_some_and(|o| o.same_facts(part)))
+            && self.blocks.iter().all(|(name, blocks)| {
+                other.blocks.get(name).is_none_or(|others| {
+                    let mut pairs = blocks.iter().zip(others);
+                    blocks.len() == others.len() && pairs.all(|(a, b)| a.same_facts(b))
+                })
+            })
     }
 }
 

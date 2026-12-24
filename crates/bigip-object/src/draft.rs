@@ -54,6 +54,8 @@ pub enum EditError {
     BadName(Box<str>),
     /// Several objects have this name, and nothing known tells them apart.
     Repeated(ObjectRef),
+    /// The object is a nested block, which is only for reading.
+    InBlock(ObjectRef),
     /// The name comes from another object, so that one has to be renamed.
     NamedAfter {
         /// The object whose name was to change.
@@ -81,6 +83,7 @@ impl fmt::Display for EditError {
             Self::WrongValue { field, value } => write!(f, "{field} does not accept {value:?}"),
             Self::BadName(name) => write!(f, "{name:?} is not a full path"),
             Self::Repeated(object) => write!(f, "more than one object is {object}"),
+            Self::InBlock(object) => write!(f, "{object} is only for reading"),
             Self::NamedAfter { object, source } => {
                 write!(f, "{object} is named after {source}: rename that instead")
             }
@@ -371,6 +374,7 @@ impl Draft {
             kind,
             name,
             parent,
+            block: None,
             values,
             links: vec![],
             repeated: false,
@@ -516,9 +520,12 @@ impl Draft {
                 .filter(|(_, link)| link.via != Via::Field || *link.field != *crate::schema::OWNER)
                 .partition(|(_, link)| link.via == Via::Field);
             let users = |found: Vec<(NodeId, &Link)>| -> Vec<_> {
-                let user = |(user, link): (NodeId, &Link)| User {
-                    object: self.describe(user),
-                    field: link.field.clone(),
+                let user = |(user, link): (NodeId, &Link)| {
+                    let (owner, path) = self.holder(user, &link.field);
+                    User {
+                        object: self.describe(owner),
+                        field: path.into(),
+                    }
                 };
                 found.into_iter().map(user).collect()
             };
@@ -613,9 +620,10 @@ impl Draft {
                     && other != home
                     && other != "Common"
                 {
+                    let (user, field) = self.holder(id, &link.field);
                     refusals.push(Refusal::NotVisible {
-                        user: self.describe(id),
-                        field: link.field.clone(),
+                        user: self.describe(user),
+                        field: field.into(),
                         target: self.describe(target),
                     });
                 }
@@ -718,7 +726,11 @@ impl Draft {
     }
 
     fn field(&self, id: NodeId, field: &str) -> Result<&Field, EditError> {
-        let kind = &self.node(id).ok_or(EditError::Deleted)?.kind;
+        let node = self.node(id).ok_or(EditError::Deleted)?;
+        if node.block.is_some() {
+            return Err(EditError::InBlock(self.describe(id)));
+        }
+        let kind = &node.kind;
         let known = self.known(kind)?.get(field);
         known.ok_or_else(|| EditError::NoSuchField {
             kind: kind.clone(),
@@ -834,8 +846,11 @@ impl<'d> Entry<'d> {
     /// Objects that are part of it.
     #[must_use]
     pub fn parts(self) -> Vec<Self> {
-        let parts = self.draft.parts_of(self.id);
-        parts.into_iter().map(|id| self.at(id)).collect()
+        let parts = self.draft.parts_of(self.id).into_iter();
+        parts
+            .map(|id| self.at(id))
+            .filter(|part| part.node().block.is_none())
+            .collect()
     }
 
     /// The object, to pass back to the draft.

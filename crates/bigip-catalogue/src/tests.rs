@@ -351,6 +351,46 @@ fn a_row_below_a_block_is_a_member_with_its_path() {
 }
 
 #[test]
+fn a_block_is_a_kind_of_its_own_in_the_schema() {
+    let key = "[[record]]\npart = \"model\"\nrecord = \"member\"\nid = \"ltm/profile/x#limits/log\"\n\
+               facts = { form = \"blocks\", key = \"level\", ordered = true }\n";
+    let catalogue = with_records(key).unwrap();
+    let ids: Vec<_> = catalogue
+        .blocks()
+        .into_iter()
+        .map(|b| (b.id, b.part_of.unwrap()))
+        .collect();
+    let id = "ltm/profile/x/limits";
+    assert_eq!(
+        ids,
+        [
+            (id.into(), "ltm/profile/x".into()),
+            ("ltm/profile/x/limits/log".into(), id.into())
+        ]
+    );
+    let schema = catalogue.schema();
+    let form = |kind: &str, field: &str| {
+        let kind = schema.get(&bigip_object::Kind::new(kind)).unwrap();
+        let field = kind.get(field).unwrap();
+        (field.form.clone(), field.rest.to_string())
+    };
+    assert_eq!(
+        form("ltm/profile/x", "limits").0,
+        bigip_object::Form::Block(id.into())
+    );
+    assert_eq!(
+        form(id, "log").0,
+        bigip_object::Form::Blocks("ltm/profile/x/limits/log".into())
+    );
+    assert_eq!(
+        form(id, "max-size"),
+        (bigip_object::Form::Integer, "maxSize".into())
+    );
+    let log = schema.get(&"ltm/profile/x/limits/log".into()).unwrap();
+    assert_eq!((log.key.as_deref(), log.ordered), (Some("level"), true));
+}
+
+#[test]
 fn a_member_does_not_agree_with_a_field_of_the_same_path() {
     let record = |id: &str, form: &str| {
         format!(

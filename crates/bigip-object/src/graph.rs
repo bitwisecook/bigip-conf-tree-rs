@@ -112,6 +112,9 @@ pub struct Node {
     pub name: Name,
     /// The object it is part of.
     pub parent: Option<NodeId>,
+    /// For a nested block, the field of the parent that holds it. A block is
+    /// not an object of its own.
+    pub block: Option<Box<str>>,
     /// Fields that are not links.
     pub values: BTreeMap<Arc<str>, Value>,
     /// What it uses.
@@ -140,6 +143,23 @@ pub trait Graph {
                 Some(Cow::Owned(with_port(&self.name_of(*object)?, port)))
             }
         }
+    }
+
+    /// The object that has the field, and the path of the field in it. For a
+    /// field of a nested block, that is the object around the block and a path
+    /// such as `explicit-proxy.tunnel-name`.
+    fn holder(&self, id: NodeId, field: &str) -> (NodeId, String) {
+        let (mut id, mut path) = (id, field.to_owned());
+        while let Some(node) = self.node(id)
+            && let (Some(block), Some(parent)) = (&node.block, node.parent)
+        {
+            path = match self.name_of(id) {
+                Some(name) => format!("{block}.{name}.{path}"),
+                None => format!("{block}.{path}"),
+            };
+            id = parent;
+        }
+        (id, path)
     }
 
     /// Kind, name and parent at a position.

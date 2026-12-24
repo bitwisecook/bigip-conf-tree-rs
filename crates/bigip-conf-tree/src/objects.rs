@@ -232,6 +232,7 @@ impl ReadObjects {
                 span.file = Some(file.clone());
             }
             stack.extend(input.parts.iter_mut());
+            stack.extend(input.blocks.values_mut().flatten());
         }
         for problem in &mut self.problems {
             problem.file = Some(file.clone());
@@ -395,6 +396,14 @@ impl Reader<'_> {
                     }
                     self.parts(input, kind, value, place);
                 }
+                Form::Block(kind) | Form::Blocks(kind) => {
+                    // The text stays beside the blocks, for a write of it.
+                    keep(input, name, value);
+                    let many = matches!(field.form, Form::Blocks(_));
+                    if let Some(blocks) = self.blocks(kind, value, place, many) {
+                        input.blocks.insert(name.into(), blocks);
+                    }
+                }
                 Form::Links(_) if value.starts_with('{') => {
                     let names = parse_list_block(value).into_iter();
                     let names = names.map(|name| full(&plain(&name), folder).into());
@@ -439,6 +448,40 @@ impl Reader<'_> {
                 }
             }
         }
+    }
+
+    /// Read the nested blocks in a value. `None` if the value does not have the
+    /// form of the catalogue, so it stays text.
+    fn blocks(&mut self, kind: &Kind, value: &str, start: usize, many: bool) -> Option<Vec<Input>> {
+        let known = self.schema.get(kind)?;
+        if value == "none" {
+            return Some(vec![]);
+        }
+        let inner = value.strip_prefix('{')?.strip_suffix('}')?;
+        let start = start + 1;
+        if !many {
+            let mut block = Input::new(kind.clone(), "");
+            self.body(&mut block, known, "", inner, start);
+            return Some(vec![block]);
+        }
+        let (found, all) = scan_blocks(inner, |_| {});
+        let mut blocks = vec![];
+        for (position, block) in found.iter().enumerate().filter(|_| all) {
+            let header = plain(&block.header);
+            let name = match &known.key {
+                Some(_) => header.clone(),
+                None => position.to_string(),
+            };
+            let mut entry = Input::new(kind.clone(), &name);
+            if let Some(key) = &known.key {
+                entry.words.insert((&**key).into(), header.into());
+            }
+            let start = start + block.start_offset + 1;
+            self.body(&mut entry, known, &block.header, &block.body, start);
+            blocks.push(entry);
+        }
+        let names: BTreeSet<_> = blocks.iter().map(|block| &block.name).collect();
+        (all && names.len() == blocks.len()).then_some(blocks)
     }
 
     /// Read the parts in a value, one for each block in its braces.
@@ -624,7 +667,7 @@ fn needs_no_quotes(word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use bigip_object::{Coverage, ObjectRef, Value, View};
+    use bigip_object::{Coverage, EditError, ObjectRef, Refusal, Value, View};
 
     use super::*;
 
@@ -784,6 +827,130 @@ mod tests {
             );
             assert_eq!(&*problem.name, "/Common/p");
         }
+    }
+
+    fn blocks() -> Schema {
+        let mut filter = KindSchema::new("ltm log filters")
+            .field(Field::new("name", Form::Text))
+            .field(Field::new("publisher", Form::link("ltm publisher")));
+        filter.key = Some("name".into());
+        Schema::new([
+            KindSchema::new("ltm log")
+                .field(Field::new(
+                    "limits",
+                    Form::Block(Kind::new("ltm log limits")),
+                ))
+                .field(Field::new(
+                    "filters",
+                    Form::Blocks(Kind::new("ltm log filters")),
+                ))
+                .field(Field::new(
+                    "steps",
+                    Form::Blocks(Kind::new("ltm log steps")),
+                )),
+            KindSchema::new("ltm log limits")
+                .field(Field::new("rate", Form::Integer).omitted("5"))
+                .field(Field::new(
+                    "over",
+                    Form::Block(Kind::new("ltm log limits over")),
+                )),
+            KindSchema::new("ltm log limits over")
+                .field(Field::new("publisher", Form::link("ltm publisher"))),
+            KindSchema::new("ltm log steps").field(Field::new("size", Form::Integer)),
+            KindSchema::new("ltm publisher"),
+            filter,
+        ])
+    }
+
+    #[test]
+    fn a_nested_block_is_read_at_each_depth_with_its_links() {
+        let source = "\
+ltm log /P/a {
+    filters {
+        web {
+            publisher p
+            new-word 1
+        }
+        \"a b\" { }
+    }
+    limits {
+        over {
+            publisher /P/p
+        }
+    }
+    steps {
+        0 {
+            size 7
+        }
+        1 {
+            size 8
+        }
+    }
+}
+ltm publisher /P/p { }
+";
+        let schema = blocks();
+        let read = read_objects(source, "/P", &schema);
+        assert!(read.complete);
+        let input = read.inputs[0].clone();
+        assert!(input.lists["limits"][0].starts_with('{'));
+        assert_eq!(&*input.blocks["filters"][0].lists["new-word"][0], "1");
+        let view = View::build("text", &schema, Coverage::Everything, read.inputs).unwrap();
+        let find = |kind: &str, name: &str| view.get(&ObjectRef::new(kind, name)).unwrap();
+        let log = find("ltm log", "/P/a");
+        let limits = log.blocks("limits").next().unwrap();
+        assert_eq!(limits.value("rate"), Some(&Value::Integer(5)));
+        let names: Vec<_> = log.blocks("filters").map(|b| b.name().unwrap()).collect();
+        assert_eq!(names, ["web", "a b"]);
+        let sizes: Vec<_> = log
+            .blocks("steps")
+            .map(|b| b.value("size").cloned())
+            .collect();
+        assert_eq!(sizes, [Some(Value::Integer(7)), Some(Value::Integer(8))]);
+        assert_eq!(log.parts().count(), 0);
+        assert_eq!(view.objects().count(), 2);
+
+        let publisher = find("ltm publisher", "/P/p");
+        let users: Vec<_> = publisher.used_by().map(|u| (u.object, u.field)).collect();
+        assert_eq!(
+            users,
+            [
+                (log, "filters.web.publisher"),
+                (log, "limits.over.publisher")
+            ]
+        );
+        let found = log.follow("limits.over.publisher");
+        assert_eq!(found, [Ok(publisher)]);
+
+        let mut draft = view.draft();
+        assert!(matches!(
+            draft.set(limits, "rate", 1),
+            Err(EditError::InBlock(_))
+        ));
+        draft.delete(publisher).unwrap();
+        let refused = draft.check().unwrap_err();
+        let [Refusal::InUse { users, .. }] = refused.as_slice() else {
+            panic!("{refused:?}")
+        };
+        assert_eq!(users[0].object, *log.reference());
+        assert_eq!(&*users[1].field, "limits.over.publisher");
+        let mut draft = view.draft();
+        draft.delete(log).unwrap();
+        draft.delete(publisher).unwrap();
+        assert_eq!(draft.check(), Ok(()));
+    }
+
+    #[test]
+    fn a_block_in_another_form_stays_text() {
+        let schema = blocks();
+        for text in ["steps { a b }", "filters { x { } x { } }", "limits on"] {
+            let source = format!("ltm log /P/a {{\n    {text}\n}}\n");
+            let read = read_objects(&source, "/P", &schema);
+            assert!(read.complete && read.inputs[0].blocks.is_empty(), "{text}");
+            assert_eq!(read.inputs[0].lists.len(), 1, "{text}");
+        }
+        let none = read_objects("ltm log /P/a {\n    filters none\n}\n", "/P", &schema);
+        assert_eq!(none.inputs[0].blocks["filters"], []);
     }
 
     #[test]

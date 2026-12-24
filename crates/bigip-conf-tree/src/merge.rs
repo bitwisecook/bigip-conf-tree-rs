@@ -75,6 +75,8 @@ fn merge(first: &Input, later: &Input, known: &KindSchema) -> Option<Input> {
         };
         both.lists.insert(key.clone(), list);
     }
+    // The text of two different blocks does not merge, so each block is whole.
+    both.blocks.extend(later.blocks.clone());
     merge_parts(&mut both, later)?;
     Some(both)
 }
