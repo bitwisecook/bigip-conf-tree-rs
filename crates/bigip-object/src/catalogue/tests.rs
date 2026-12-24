@@ -258,3 +258,25 @@ fn the_schema_of_a_kind_comes_from_its_parts() {
         .unwrap();
     assert!(generation.device && !generation.reviewed);
 }
+
+#[test]
+fn a_catalogue_names_the_items_of_a_list_and_a_closed_set_of_words() {
+    let field = |name: &str| Record::new(Part::Model, "field", name);
+    let catalogue = Catalogue::new([
+        Record::new(Part::Model, "kind", "sys/sshd"),
+        field("sys/sshd#allow")
+            .with("form", "list")
+            .with("items", "network"),
+        field("sys/sshd#level")
+            .with("form", "text")
+            .with("closed", "true"),
+        field("sys/sshd#other")
+            .with("form", "list")
+            .with("items", "later"),
+    ]);
+    let schema = catalogue.schema();
+    let known = schema.get(&Kind::new("sys/sshd")).unwrap();
+    assert_eq!(known.get("allow").unwrap().form, Form::List(Item::Network));
+    assert!(known.get("level").unwrap().closed && !known.get("allow").unwrap().closed);
+    assert!(known.get("other").is_none());
+}

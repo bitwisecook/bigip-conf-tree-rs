@@ -94,6 +94,7 @@ display = "Traffic matching criteria"
 name = "acmev2-challenge"
 form = "text"
 keywords = ["enabled", "disabled"]
+closed = true
 default = "disabled"
 rest = "acmev2Challenge"
 display = "ACME HTTP-01 challenge"
