@@ -467,14 +467,21 @@ impl Reader<'_> {
         let (found, all) = scan_blocks(inner, |_| {});
         let mut blocks = vec![];
         for (position, block) in found.iter().enumerate().filter(|_| all) {
-            let header = plain(&block.header);
-            let name = match &known.key {
-                Some(_) => header.clone(),
-                None => position.to_string(),
-            };
+            let mut name = plain(&block.header);
+            let key = known.key.as_deref();
+            if key.is_some_and(|key| {
+                let field = known.get(key);
+                field.is_some_and(|field| matches!(field.form, Form::Link(_)))
+            }) {
+                name = full(&name, self.folder);
+            }
+            // A name that no key describes stays in the text.
+            if key.is_none() && name != position.to_string() {
+                return None;
+            }
             let mut entry = Input::new(kind.clone(), &name);
-            if let Some(key) = &known.key {
-                entry.words.insert((&**key).into(), header.into());
+            if let Some(key) = key {
+                entry.words.insert(key.into(), name.into());
             }
             let start = start + block.start_offset + 1;
             self.body(&mut entry, known, &block.header, &block.body, start);
@@ -943,7 +950,12 @@ ltm publisher /P/p { }
     #[test]
     fn a_block_in_another_form_stays_text() {
         let schema = blocks();
-        for text in ["steps { a b }", "filters { x { } x { } }", "limits on"] {
+        for text in [
+            "steps { a b }",
+            "steps { 0 { } first { } }",
+            "filters { x { } x { } }",
+            "limits on",
+        ] {
             let source = format!("ltm log /P/a {{\n    {text}\n}}\n");
             let read = read_objects(&source, "/P", &schema);
             assert!(read.complete && read.inputs[0].blocks.is_empty(), "{text}");

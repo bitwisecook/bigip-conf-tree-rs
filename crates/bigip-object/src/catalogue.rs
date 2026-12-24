@@ -450,7 +450,16 @@ impl Catalogue {
                 Some((owner, _)) => format!("{kind}/{owner}"),
                 None => kind.to_owned(),
             };
-            let (blocks, fields) = members.into_iter().partition(FieldEntry::is_block);
+            let (blocks, mut fields): (Vec<_>, Vec<_>) =
+                members.into_iter().partition(FieldEntry::is_block);
+            // The key is a field too, also if no record describes it.
+            if let Some(key) = record.get("key")
+                && !fields.iter().any(|field| *field.name == *key)
+            {
+                let mut field = self.entry("member", &format!("{}/{key}", record.id), key);
+                field.rest = Some(camel_case(key).into());
+                fields.insert(0, field);
+            }
             found.push(KindEntry {
                 id: format!("{kind}/{path}").into(),
                 version: 1,
