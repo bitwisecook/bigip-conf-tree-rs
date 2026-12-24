@@ -1,6 +1,8 @@
 // Copyright (C) 2026 James Deucker (bitwisecook) <https://github.com/bitwisecook>
 // SPDX-License-Identifier: MIT
 
+use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
 use std::{fmt, sync::Arc};
 
 /// What an object is, as tmsh writes it: `ltm profile http2`.
@@ -62,7 +64,10 @@ impl From<&str> for Kind {
 }
 
 /// An object's kind, name and parent. It is a plain value that outlives any view.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// A setting has no name. Some sources give it an empty one, and the two are
+/// equal.
+#[derive(Clone)]
 pub struct ObjectRef {
     /// The object it is part of, such as the pool of a pool member.
     pub parent: Option<Box<ObjectRef>>,
@@ -72,7 +77,39 @@ pub struct ObjectRef {
     pub name: Option<Box<str>>,
 }
 
+impl PartialEq for ObjectRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+}
+
+impl Eq for ObjectRef {}
+
+impl PartialOrd for ObjectRef {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ObjectRef {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.identity().cmp(&other.identity())
+    }
+}
+
+impl Hash for ObjectRef {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.identity().hash(state);
+    }
+}
+
 impl ObjectRef {
+    /// What makes two references equal.
+    fn identity(&self) -> (Option<&Self>, &Kind, &str) {
+        let name = self.name.as_deref().unwrap_or_default();
+        (self.parent.as_deref(), &self.kind, name)
+    }
+
     /// A named object that is not part of another.
     #[must_use]
     pub fn new(kind: impl Into<Kind>, name: &str) -> Self {

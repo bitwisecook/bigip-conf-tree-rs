@@ -887,6 +887,12 @@ fn settings_without_a_name_have_the_facts_of_their_load() {
     assert_eq!(view.get(&key), Some(object));
     assert_eq!(view.get(object.reference()), Some(object));
     assert!(view.get(&ObjectRef::new("sys ntp", "")).is_none());
+
+    // The two are one key, also in a set.
+    let nameless = object.reference();
+    assert_eq!(*nameless, key);
+    assert!(view.observations().contains_key(nameless));
+    assert!(std::collections::HashSet::from([key]).contains(nameless));
 }
 
 #[test]
