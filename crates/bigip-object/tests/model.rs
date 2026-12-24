@@ -4,8 +4,8 @@
 //! Views and drafts of a small invented configuration.
 
 use bigip_object::{
-    BuildError, Coverage, Draft, EditError, Endpoint, Field, Form, Handle, Input, Kind, KindSchema,
-    Object, ObjectRef, Reason, Refusal, Schema, Value, Via, View,
+    BuildError, Coverage, Draft, EditError, Endpoint, Field, Form, Handle, Input, Item, Kind,
+    KindSchema, Object, ObjectRef, Reason, Refusal, Schema, Value, Via, View,
     graph::{Graph, NodeId},
 };
 
@@ -972,4 +972,123 @@ fn a_supplied_object_that_was_not_read_has_only_its_own_kind() {
         kinds,
         [[Kind::new("ltm profile tcp")], [Kind::new("ltm profile *")]]
     );
+}
+
+#[test]
+fn a_list_of_words_is_not_text_and_links_nothing() {
+    let modes = Field::new("modes", Form::List(Item::Text)).omitted("alpn npn");
+    let schema = Schema::new([
+        KindSchema::new("ltm profile http2").field(modes),
+        KindSchema::new("ltm pool"),
+    ]);
+    let profile = |name: &str| Input::new("ltm profile http2", name);
+    let inputs = vec![
+        profile("/A/default"),
+        profile("/A/none").list("modes", []),
+        profile("/A/one").list("modes", ["/A/web"]),
+        Input::new("ltm pool", "/A/web"),
+    ];
+    let view = View::build("east", &schema, Coverage::Everything, inputs).unwrap();
+    let words = |words: &[&str]| Value::List(words.iter().map(|word| (*word).into()).collect());
+    let key = |name: &str| ObjectRef::new("ltm profile http2", name);
+    for (name, expected) in [
+        ("/A/default", words(&["alpn", "npn"])),
+        ("/A/none", words(&[])),
+        ("/A/one", words(&["/A/web"])),
+    ] {
+        let object = view.get(&key(name)).unwrap();
+        assert_eq!(object.value("modes"), Some(&expected), "{name}");
+        assert_eq!(object.links().len(), 0, "{name}");
+    }
+
+    let mut draft = view.draft();
+    let one = view.get(&key("/A/one")).unwrap();
+    draft.set(one, "modes", words(&["npn", "alpn"])).unwrap();
+    assert!(draft.set(one, "modes", "npn").is_err());
+    assert!(
+        draft
+            .set(one, "modes", Value::List(vec![1.into()]))
+            .is_err()
+    );
+    let nested = Value::List(vec![words(&["npn"])]);
+    assert!(draft.set(one, "modes", nested).is_err());
+}
+
+#[test]
+fn a_list_reads_each_word_as_its_item() {
+    let list = |item: Item, text: &str| Form::List(item).read(text);
+    let address = |text: &str| Value::Address(text.parse().unwrap());
+    assert_eq!(
+        list(Item::Address, "{ 192.0.2.1%2 ALL }"),
+        Value::List(vec![address("192.0.2.1%2"), "ALL".into()])
+    );
+    assert_eq!(
+        list(Item::Integer, "{ 7 any }"),
+        Value::List(vec![7.into(), "any".into()])
+    );
+    assert_eq!(
+        list(Item::Network, "192.0.2.0/24"),
+        Value::List(vec!["192.0.2.0/24".into()])
+    );
+    let addresses = Form::List(Item::Address);
+    assert!(addresses.accepts(&Value::List(vec![address("192.0.2.1"), "ALL".into()])));
+    assert!(!addresses.accepts(&Value::List(vec![7.into()])));
+}
+
+#[test]
+fn a_draft_takes_the_words_of_a_field_beside_its_form() {
+    let kind = KindSchema::new("ltm virtual")
+        .field(Field::new("mask", Form::Address).keywords(&["none"]))
+        .field(Field::new("mirror", Form::Flag).keywords(&["auto"]))
+        .field(Field::new("timeout", Form::Integer).keywords(&["immediate", "indefinite"]))
+        .field(Field::new("pool", Form::link("ltm pool")).keywords(&["none"]))
+        .field(Field::new("modes", Form::List(Item::Text)).keywords(&["alpn"]));
+    let schema = Schema::new([kind, KindSchema::new("ltm pool")]);
+    let inputs = vec![
+        Input::new("ltm virtual", "/A/one").word("pool", "/A/web"),
+        Input::new("ltm pool", "/A/web"),
+    ];
+    let view = View::build("east", &schema, Coverage::Everything, inputs).unwrap();
+    let one = view.get(&ObjectRef::new("ltm virtual", "/A/one")).unwrap();
+    let pool = view.get(&ObjectRef::new("ltm pool", "/A/web")).unwrap();
+    let mut draft = view.draft();
+
+    for (field, word) in [
+        ("mask", "none"),
+        ("mirror", "auto"),
+        ("timeout", "indefinite"),
+    ] {
+        draft.set(one, field, word).unwrap();
+        let entry = draft.entry(one).unwrap();
+        assert_eq!(entry.value(field), Some(&word.into()));
+    }
+    draft.set(one, "timeout", 30).unwrap();
+    for (field, word) in [
+        ("mask", "auto"),
+        ("mirror", "none"),
+        ("timeout", "30"),
+        ("pool", "/A/web"),
+        ("modes", "alpn"),
+    ] {
+        let refused = draft.set(one, field, word);
+        assert!(
+            matches!(refused, Err(EditError::WrongValue { .. })),
+            "{field}"
+        );
+    }
+
+    // A word replaces the link, and a link replaces the word.
+    draft.set(one, "pool", "none").unwrap();
+    assert!(draft.entry(one).unwrap().link("pool").is_err());
+    draft.delete(pool).unwrap();
+    assert_eq!(draft.check(), Ok(()));
+    let mut draft = view.draft();
+    draft.set(one, "pool", "none").unwrap();
+    draft.link(one, "pool", [pool]).unwrap();
+    let entry = draft.entry(one).unwrap();
+    assert_eq!(
+        entry.link("pool").unwrap().name().as_deref(),
+        Some("/A/web")
+    );
+    assert_eq!(entry.value("pool"), None);
 }

@@ -21,7 +21,7 @@ pub struct Input {
     pub name: Option<Box<str>>,
     /// Fields with one value.
     pub words: BTreeMap<Box<str>, Box<str>>,
-    /// Fields that hold a list of names.
+    /// Fields that hold a list of names or of words.
     pub lists: BTreeMap<Box<str>, Vec<Box<str>>>,
     /// Objects that are part of this one.
     pub parts: Vec<Input>,
@@ -96,7 +96,7 @@ impl Input {
         self
     }
 
-    /// Set a field that holds a list of names.
+    /// Set a field that holds a list of names or of words.
     #[must_use]
     pub fn list<'a>(mut self, field: &str, names: impl IntoIterator<Item = &'a str>) -> Self {
         let names = names.into_iter().map(Into::into).collect();
