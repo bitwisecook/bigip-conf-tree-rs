@@ -7,6 +7,7 @@ use std::{
     fmt,
     hash::{Hash, Hasher},
     sync::Arc,
+    time::SystemTime,
 };
 
 use crate::{
@@ -133,6 +134,7 @@ struct Inner {
     /// The facts of the load, with their sources, by key. A present object
     /// is also a node.
     observations: BTreeMap<ObjectRef, Observation>,
+    read_at: Option<SystemTime>,
 }
 
 impl View {
@@ -227,6 +229,7 @@ impl View {
             users: vec![vec![]; nodes.len()],
             indexes: query::Indexes::default(),
             observations: BTreeMap::new(),
+            read_at: None,
             nodes,
         };
         for id in inner.ids() {
@@ -274,6 +277,21 @@ impl View {
             .map(|observation| (observation.key.clone(), observation))
             .collect();
         Self(Arc::new(inner))
+    }
+
+    /// The view with the time when its oldest answer was read.
+    #[must_use]
+    pub fn with_read_at(self, time: SystemTime) -> Self {
+        let mut inner = Arc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone());
+        inner.read_at = Some(time);
+        Self(Arc::new(inner))
+    }
+
+    /// When the read of the oldest answer in the view started, if the source
+    /// tells it. A view that a cache helped to make can be older than its load.
+    #[must_use]
+    pub fn read_at(&self) -> Option<SystemTime> {
+        self.0.read_at
     }
 
     /// The observation of a key, from the load that made the view.

@@ -889,3 +889,20 @@ fn a_destination_links_to_its_virtual_address() {
     let missing = get("/A/v4").link("destination").unwrap_err();
     assert_eq!(missing.target.as_deref(), Some("/B/10.0.0.1"));
 }
+
+#[test]
+fn a_view_keeps_the_time_of_its_oldest_answer() {
+    let schema = Schema::default();
+    let view = View::build(
+        "east",
+        &schema,
+        Coverage::Kinds(std::collections::BTreeSet::new()),
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(view.read_at(), None);
+    let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5);
+    let timed = view.clone().with_read_at(time).observed([]);
+    assert_eq!(timed.read_at(), Some(time));
+    assert_eq!(view.read_at(), None, "a clone does not change");
+}
