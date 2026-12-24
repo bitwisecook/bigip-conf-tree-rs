@@ -167,7 +167,26 @@ impl Observation {
             && self.blocks.iter().all(|(name, blocks)| {
                 other.blocks.get(name).is_none_or(|others| {
                     let mut pairs = blocks.iter().zip(others);
-                    blocks.len() == others.len() && pairs.all(|(a, b)| a.same_facts(b))
+                    blocks.len() == others.len() && pairs.all(|(a, b)| a.agrees(b))
+                })
+            })
+    }
+
+    /// Whether two nested blocks have no field with a different value. Text
+    /// leaves out a field that has its default, so there it is not known.
+    fn agrees(&self, other: &Self) -> bool {
+        let known =
+            |state: &FieldState| !matches!(state, FieldState::Opaque(_) | FieldState::Unread(_));
+        let mut fields = self.fields.iter().filter(|(_, state)| known(state));
+        self.key == other.key
+            && fields.all(|(name, state)| {
+                let other = other.fields.get(name).filter(|state| known(state));
+                other.is_none_or(|other| other.same_value(state))
+            })
+            && self.blocks.iter().all(|(name, blocks)| {
+                other.blocks.get(name).is_none_or(|others| {
+                    let mut pairs = blocks.iter().zip(others);
+                    blocks.len() == others.len() && pairs.all(|(a, b)| a.agrees(b))
                 })
             })
     }
