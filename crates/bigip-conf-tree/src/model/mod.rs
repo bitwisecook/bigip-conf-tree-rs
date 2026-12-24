@@ -7,16 +7,20 @@
 //! [`minimal::BigipGenericObject`]; rich typed kinds (pool, virtual,
 //! node, monitor, profile, rule, …) live in their per-module submodules.
 
-pub mod enums;
+pub mod data_group_keys;
+pub use data_group_keys::DataGroupKeys;
+
+mod enums;
 pub mod r#gen;
 pub mod index;
 pub mod minimal;
 pub mod port_names;
 mod virtual_server;
 
-pub use enums::{DataGroupType, ProfileType};
+pub use enums::DataGroupType;
 pub use r#gen::*;
 pub use minimal::{BigipGenericObject, BigipMinimalObject};
+pub use tcl_bigip_schema::ProfileType;
 
 #[cfg(test)]
 mod tests {

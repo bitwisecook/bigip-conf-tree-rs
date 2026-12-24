@@ -6,6 +6,8 @@
 //! Only ASCII structural bytes (`{`, `}`, `"`, `\`, whitespace, `#`) are
 //! inspected, so every recorded offset lands on a UTF-8 char boundary.
 
+use super::shell::{ShellTokenKind, header_words, shell_tokens};
+
 /// A parsed top-level config stanza.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
@@ -34,111 +36,109 @@ pub struct Property {
     pub value_end: Option<usize>,
 }
 
+/// Original byte extents for a top-level tmsh stanza.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockSpan {
+    /// Header words, including any trailing whitespace before the opening brace.
+    pub header: std::ops::Range<usize>,
+    /// Contents after the open brace, ending at the closing brace or EOF.
+    pub body: std::ops::Range<usize>,
+    /// Whether a closing brace was present in the source.
+    pub closed: bool,
+}
+
+impl BlockSpan {
+    /// Entire original extent, including the header and the available delimiters.
+    #[must_use]
+    pub fn range(&self) -> std::ops::Range<usize> {
+        self.header.start..self.body.end + usize::from(self.closed)
+    }
+}
+
+/// Top-level source extents. An unfinished stanza retains its complete UTF-8
+/// body to EOF and may be displayed while the user is typing.
+pub fn block_spans(source: &str) -> impl Iterator<Item = BlockSpan> + '_ {
+    let mut tokens = shell_tokens(source);
+    std::iter::from_fn(move || {
+        let mut header = None;
+        let open = loop {
+            let token = tokens.next()?;
+            let offset = token.range.start;
+            match token.kind {
+                ShellTokenKind::Open => break offset,
+                ShellTokenKind::Newline => header = None,
+                _ => {
+                    header.get_or_insert(offset);
+                }
+            }
+        };
+        let mut depth = 1;
+        let close = tokens.find_map(|token| {
+            let offset = token.range.start;
+            match token.kind {
+                ShellTokenKind::Open => depth += 1,
+                ShellTokenKind::Close => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(offset)
+        });
+        Some(BlockSpan {
+            header: header.unwrap_or(open)..open,
+            body: open + 1..close.unwrap_or(source.len()),
+            closed: close.is_some(),
+        })
+    })
+}
+
+/// Matched opening and closing offsets at every nesting depth, in closing order.
+pub fn brace_regions(source: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut stack = Vec::new();
+    shell_tokens(source).filter_map(move |token| match token.kind {
+        ShellTokenKind::Open => {
+            stack.push(token.range.start);
+            None
+        }
+        ShellTokenKind::Close => stack.pop().map(|open| (open, token.range.start)),
+        _ => None,
+    })
+}
+
 /// Extract all top-level `keyword ... { ... }` blocks from `source`.
-/// Handles nested braces and respects quoted strings.
 #[must_use]
 pub fn extract_blocks(source: &str) -> Vec<Block> {
     scan_blocks(source, |_| {}).0
 }
 
-/// Scan stanzas and report whether any top-level text could not be parsed.
-/// Scan source blocks and visit comments that occur between stanzas.
+/// Scan source blocks, visit the comments between stanzas, and report whether
+/// all top-level text could be parsed.
 pub fn scan_blocks<'a>(source: &'a str, mut comment: impl FnMut(&'a str)) -> (Vec<Block>, bool) {
-    let bytes = source.as_bytes();
-    let length = bytes.len();
-    let mut blocks = Vec::new();
-    let mut pos = 0;
     let mut complete = true;
-
-    while pos < length {
-        while pos < length && matches!(bytes[pos], b' ' | b'\t' | b'\n' | b'\r') {
-            pos += 1;
-        }
-        if pos >= length {
-            break;
-        }
-        if bytes[pos] == b'#' {
-            let start = pos;
-            while pos < length && bytes[pos] != b'\n' {
-                pos += 1;
+    let mut end = 0;
+    let mut between = |text: &'a str| {
+        let mut blank = true;
+        for line in text.split('\n').map(str::trim_start) {
+            if line.starts_with('#') {
+                comment(line);
+            } else {
+                blank &= line.is_empty();
             }
-            comment(&source[start..pos]);
-            continue;
         }
-
-        let header_start = pos;
-        let mut hit_newline = false;
-        while pos < length && bytes[pos] != b'{' {
-            match bytes[pos] {
-                b'\n' => {
-                    pos += 1;
-                    hit_newline = true;
-                    break;
-                }
-                // tmsh permits braces inside a quoted object name; skip over
-                // quoted spans (and escapes) so the real opening brace is found.
-                b'\\' if pos + 1 < length => pos += 1,
-                b'"' => {
-                    pos += 1;
-                    while pos < length && bytes[pos] != b'"' {
-                        if bytes[pos] == b'\\' && pos + 1 < length {
-                            pos += 1;
-                        }
-                        pos += 1;
-                    }
-                }
-                _ => {}
+        blank
+    };
+    let blocks = block_spans(source)
+        .map(|span| {
+            complete &= between(&source[end..span.header.start]) & span.closed;
+            end = span.range().end;
+            Block {
+                header: source[span.header.clone()].trim().to_owned(),
+                header_offset: span.header.start,
+                start_offset: span.header.end,
+                end_offset: end,
+                body: source[span.body].to_owned(),
             }
-            pos += 1;
-        }
-        if hit_newline {
-            complete = false;
-            continue;
-        }
-        if pos >= length || bytes[pos] != b'{' {
-            complete = false;
-            break;
-        }
-
-        let header = source[header_start..pos].trim().to_owned();
-        let brace_start = pos;
-        pos += 1; // skip opening brace
-        let mut depth = 1;
-        let body_start = pos;
-        while pos < length && depth > 0 {
-            match bytes[pos] {
-                b'{' => depth += 1,
-                b'}' => depth -= 1,
-                b'\\' if pos + 1 < length => pos += 1,
-                b'"' => {
-                    pos += 1;
-                    while pos < length && bytes[pos] != b'"' {
-                        if bytes[pos] == b'\\' && pos + 1 < length {
-                            pos += 1;
-                        }
-                        pos += 1;
-                    }
-                }
-                _ => {}
-            }
-            pos += 1;
-        }
-        let body_end = if depth == 0 {
-            pos - 1
-        } else {
-            complete = false;
-            length
-        };
-        let body = source[body_start..body_end].to_owned();
-        blocks.push(Block {
-            header_offset: header_start,
-            header,
-            body,
-            start_offset: brace_start,
-            end_offset: pos,
-        });
-    }
-
+        })
+        .collect();
+    complete &= between(&source[end..]);
     (blocks, complete)
 }
 
@@ -193,21 +193,46 @@ fn scan_property_value(bytes: &[u8], length: usize, mut pos: usize) -> (usize, u
     (val_start, pos.min(length), pos)
 }
 
+fn pool_monitor_value_end(value: &str) -> usize {
+    let mut depth = 0usize;
+    for token in shell_tokens(value) {
+        match token.kind {
+            ShellTokenKind::Open => depth += 1,
+            ShellTokenKind::Close => depth = depth.saturating_sub(1),
+            ShellTokenKind::Newline if depth == 0 => return token.range.start,
+            _ => {}
+        }
+    }
+    value.len()
+}
+
 /// Parse top-level `key value` properties from a block body, capturing
 /// each value's span relative to the body.
 #[must_use]
 pub fn parse_properties_with_spans(body: &str) -> Vec<(String, Property)> {
+    last_wins(property_occurrences(body, false))
+}
+
+pub(super) fn parse_pool_properties_with_spans(body: &str) -> Vec<(String, Property)> {
+    last_wins(property_occurrences(body, true))
+}
+
+/// Parse every top-level property in source order, keeping repeated keys.
+#[must_use]
+pub fn parse_property_occurrences(body: &str) -> Vec<Property> {
+    property_occurrences(body, false)
+}
+
+/// Keep the last value of each key at the key's first position.
+fn last_wins(occurrences: Vec<Property>) -> Vec<(String, Property)> {
     let mut props = Vec::new();
-    for property in parse_property_occurrences(body) {
+    for property in occurrences {
         insert_prop(&mut props, property);
     }
     props
 }
 
-/// Every top-level property in source order, including duplicate keys.
-/// Parse property occurrences in source order, retaining duplicates and spans.
-#[must_use]
-pub fn parse_property_occurrences(body: &str) -> Vec<Property> {
+fn property_occurrences(body: &str, ltm_pool: bool) -> Vec<Property> {
     let bytes = body.as_bytes();
     let length = bytes.len();
     let mut props = Vec::new();
@@ -253,7 +278,12 @@ pub fn parse_property_occurrences(body: &str) -> Vec<Property> {
             continue;
         }
 
-        let (val_start, val_end, new_pos) = scan_property_value(bytes, length, pos);
+        let (val_start, val_end, new_pos) = if ltm_pool && key == "monitor" {
+            let end = pos + pool_monitor_value_end(&body[pos..]);
+            (pos, end, end)
+        } else {
+            scan_property_value(bytes, length, pos)
+        };
         pos = new_pos;
         props.push(Property {
             key,
@@ -551,36 +581,30 @@ pub fn parse_keyed_block_entries_with_offsets(braced: &str) -> Vec<KeyedBlockEnt
 /// backslash escapes.
 #[must_use]
 pub fn tokenise_header(header: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut buf = String::new();
-    let mut in_quote = false;
-    let mut escape = false;
-    for ch in header.chars() {
-        if escape {
-            buf.push(ch);
-            escape = false;
-            continue;
-        }
-        match ch {
-            '\\' => escape = true,
-            '"' => in_quote = !in_quote,
-            c if c.is_whitespace() && !in_quote => {
-                if !buf.is_empty() {
-                    tokens.push(std::mem::take(&mut buf));
-                }
-            }
-            c => buf.push(c),
-        }
-    }
-    if !buf.is_empty() {
-        tokens.push(buf);
-    }
-    tokens
+    header_words(header)
+        .filter_map(|token| {
+            let value = token.word_value()?;
+            (!value.is_empty()).then(|| value.into_owned())
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unfinished_stanzas_retain_the_full_body_to_eof() {
+        for body in ["", "é", "\"unfinished", "a {x}"] {
+            let source = format!("ltm pool p {{{body}");
+            let span = block_spans(&source).next().unwrap();
+            assert!(!span.closed);
+            assert_eq!(&source[span.body], body);
+            let block = extract_blocks(&source).pop().unwrap();
+            assert_eq!(block.body, body);
+            assert_eq!(block.end_offset, source.len());
+        }
+    }
 
     #[test]
     fn property_occurrences_preserve_duplicates_without_changing_last_wins() {

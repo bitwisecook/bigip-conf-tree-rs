@@ -45,3 +45,21 @@ pub fn reference_candidates(reference: &str, owner: &str, default_partition: &st
     }
     candidates
 }
+
+const REF_STRIP: &[char] = &['{', '}', '"', '\'', '[', ']', '(', ')', ','];
+
+/// Remove the service from a registry-selected address reference.
+#[must_use]
+pub fn normalise_reference_for_kind(kind: &str, token: &str) -> String {
+    let reference = token.trim_matches(REF_STRIP);
+    let host = match kind {
+        "node" | "ltm_node" => {
+            crate::value::MemberKey::try_parse(reference).map(|key| key.node.to_owned())
+        }
+        "virtual_address" | "ltm_virtual_address" => {
+            crate::value::Destination::tmsh_address_reference(reference)
+        }
+        _ => None,
+    };
+    host.unwrap_or_else(|| reference.to_owned())
+}
