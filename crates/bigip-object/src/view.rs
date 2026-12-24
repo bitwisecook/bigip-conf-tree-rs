@@ -30,6 +30,17 @@ pub enum Coverage {
     Kinds(BTreeSet<Kind>),
 }
 
+/// Why the source refused to read a kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadRefusal {
+    /// The class of the error, such as `denied`.
+    pub class: Box<str>,
+    /// The code of the error.
+    pub code: Box<str>,
+    /// What the source said.
+    pub message: Box<str>,
+}
+
 /// Why objects do not make a view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BuildError {
@@ -133,6 +144,9 @@ struct Inner {
     /// The facts of the load, with their sources, by key. A present object
     /// is also a node.
     observations: BTreeMap<ObjectRef, Observation>,
+    /// What the load asked for and got, also where that proves nothing.
+    read: Coverage,
+    refused: BTreeMap<Kind, ReadRefusal>,
 }
 
 impl View {
@@ -220,6 +234,7 @@ impl View {
         let mut inner = Inner {
             authority: authority.into(),
             schema: schema.clone(),
+            read: coverage.clone(),
             coverage,
             references: Vec::with_capacity(nodes.len()),
             index: HashMap::with_capacity(nodes.len()),
@@ -227,6 +242,7 @@ impl View {
             users: vec![vec![]; nodes.len()],
             indexes: query::Indexes::default(),
             observations: BTreeMap::new(),
+            refused: BTreeMap::new(),
             nodes,
         };
         for id in inner.ids() {
@@ -274,6 +290,46 @@ impl View {
             .map(|observation| (observation.key.clone(), observation))
             .collect();
         Self(Arc::new(inner))
+    }
+
+    /// The view with what its load read, and the kinds that the source refused.
+    /// The account may not see each object of a kind that was read, so only
+    /// [`Self::coverage`] proves that an object is not there.
+    #[must_use]
+    pub fn with_read(self, read: Coverage, refused: BTreeMap<Kind, ReadRefusal>) -> Self {
+        let mut inner = Arc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone());
+        inner.read = read;
+        inner.refused = refused;
+        Self(Arc::new(inner))
+    }
+
+    /// Whether the load read the list of a kind, or the objects that have it as
+    /// a part.
+    #[must_use]
+    pub fn has_read(&self, kind: &Kind) -> bool {
+        let part_of = |read: &Kind| {
+            let rest = kind.as_str().strip_prefix(read.as_str());
+            rest.is_some_and(|rest| rest.starts_with(' '))
+        };
+        match &self.0.read {
+            Coverage::Everything => true,
+            Coverage::Kinds(kinds) => kinds.iter().any(|read| kind.is(read) || part_of(read)),
+        }
+    }
+
+    /// The kinds that the source refused to read, with the reasons. The view
+    /// has no complete list of such a kind.
+    #[must_use]
+    pub fn refused(&self) -> &BTreeMap<Kind, ReadRefusal> {
+        &self.0.refused
+    }
+
+    /// Why a kind is not in the view, if the source refused it or a family of it.
+    #[must_use]
+    pub fn refusal(&self, kind: &Kind) -> Option<&ReadRefusal> {
+        let mut refused = self.0.refused.iter();
+        let found = refused.find(|(refused, _)| kind.is(refused) || refused.is(kind));
+        found.map(|(_, refusal)| refusal)
     }
 
     /// The observation of a key, from the load that made the view.
