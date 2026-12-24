@@ -302,6 +302,9 @@ fn read_body(
                 let names = names.map(|name| full(&plain(&name), folder).into());
                 input.lists.insert(name.into(), names.collect());
             }
+            Form::List(_) if let Some(words) = words(value) => {
+                input.lists.insert(name.into(), words);
+            }
             Form::Flag if value.is_empty() => {
                 input.words.insert(name.into(), means.to_string().into());
             }
@@ -398,6 +401,26 @@ fn inside(braced: &str) -> &str {
     inner.strip_suffix('}').unwrap_or(inner)
 }
 
+/// The words of a list, in braces or as one word. `None` if the list has a
+/// block, because a name without its block is not the whole entry.
+fn words(value: &str) -> Option<Vec<Box<str>>> {
+    if value == "none" {
+        return Some(vec![]);
+    }
+    if !value.starts_with('{') {
+        return Some(vec![plain(value).into()]);
+    }
+    let (mut quoted, mut escaped) = (false, false);
+    let has_block = inside(value).chars().any(|c| {
+        let special = !escaped;
+        escaped = special && c == '\\';
+        quoted ^= special && c == '"';
+        special && !quoted && c == '{'
+    });
+    let words = parse_list_block(value).into_iter();
+    (!has_block).then(|| words.map(|word| unescape(&word).into()).collect())
+}
+
 /// Text without its quotes and escapes. A word without quotes has escapes too.
 fn plain(value: &str) -> String {
     unescape(unquote(value))
@@ -466,7 +489,7 @@ fn needs_no_quotes(word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use bigip_object::{Coverage, ObjectRef, View};
+    use bigip_object::{Coverage, ObjectRef, Value, View};
 
     use super::*;
 
@@ -529,6 +552,43 @@ mod tests {
         assert_eq!(quote("a b"), "\"a b\"");
         assert_eq!(quote(""), "\"\"");
         assert_eq!(quote("say \"hi\""), "\"say \\\"hi\\\"\"");
+    }
+
+    #[test]
+    fn a_list_of_words_keeps_each_word_and_its_order() {
+        let known = KindSchema::new("ltm profile http")
+            .field(Field::new("cookies", Form::List(bigip_object::Item::Text)));
+        let schema = Schema::new([known]);
+        let list = |setting: &str| {
+            let text = format!("ltm profile http /A/web {{\n    {setting}\n}}\n");
+            let read = read_objects(&text, "/", &schema);
+            let view = View::build("text", &schema, Coverage::Everything, read.inputs).unwrap();
+            let web = ObjectRef::new("ltm profile http", "/A/web");
+            view.get(&web).unwrap().value("cookies").cloned()
+        };
+        let words = |words: &[&str]| Some(Value::List(words.iter().map(|w| (*w).into()).collect()));
+        for (setting, expected) in [
+            ("cookies { two one }", words(&["two", "one"])),
+            (
+                "cookies {\n        two\n        one\n    }",
+                words(&["two", "one"]),
+            ),
+            ("cookies { one }", words(&["one"])),
+            ("cookies one", words(&["one"])),
+            (
+                r#"cookies { "a b" "x{2}" say\"hi }"#,
+                words(&["a b", "x{2}", "say\"hi"]),
+            ),
+            ("cookies none", words(&[])),
+            ("cookies { }", words(&[])),
+            ("description x", None),
+            (
+                "cookies { one { ttl 5 } }",
+                Some("{ one { ttl 5 } }".into()),
+            ),
+        ] {
+            assert_eq!(list(setting), expected, "{setting}");
+        }
     }
 
     /// The forms are from tmsh of 21.1.0.4.

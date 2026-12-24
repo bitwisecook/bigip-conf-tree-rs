@@ -5,6 +5,66 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{Kind, Value};
 
+/// What each word of a list is. A word that does not fit, such as `ALL` in a
+/// list of addresses, stays text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Item {
+    /// Any word.
+    #[default]
+    Text,
+    /// A whole number.
+    Integer,
+    /// An address without a port.
+    Address,
+    /// A network, or one address. It is kept as text.
+    Network,
+}
+
+impl Item {
+    /// The item with this name in a catalogue.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "text" => Self::Text,
+            "integer" => Self::Integer,
+            "address" => Self::Address,
+            "network" => Self::Network,
+            _ => return None,
+        })
+    }
+
+    /// The name in a catalogue.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Integer => "integer",
+            Self::Address => "address",
+            Self::Network => "network",
+        }
+    }
+
+    /// Read one word of the list.
+    #[must_use]
+    pub fn read(self, word: &str) -> Value {
+        match self {
+            Self::Integer => word.parse().ok().map(Value::Integer),
+            Self::Address => word.parse().ok().map(Value::Address),
+            Self::Text | Self::Network => None,
+        }
+        .unwrap_or_else(|| Value::Text(word.into()))
+    }
+
+    fn accepts(self, value: &Value) -> bool {
+        match value {
+            Value::Text(_) => true,
+            Value::Integer(_) => self == Self::Integer,
+            Value::Address(_) => self == Self::Address,
+            _ => false,
+        }
+    }
+}
+
 /// How a field's text is read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Form {
@@ -26,6 +86,10 @@ pub enum Form {
     Link(Vec<Kind>),
     /// Several objects of these kinds, in order.
     Links(Vec<Kind>),
+    /// Several words in order that name no object, such as the content types
+    /// that a profile compresses. One word is a list with one entry, and `none`
+    /// is an empty list.
+    List(Item),
     /// Monitors joined by `and`, or `min 1 of { ... }`. The links are the
     /// monitors. The value is the number after `min`, or the word `default`.
     Monitors(Vec<Kind>),
@@ -68,6 +132,16 @@ impl Form {
                 .and_then(|leaf| leaf.parse().ok())
                 .map(Value::Address),
             Self::Endpoint(_) => text.parse().ok().map(Value::Endpoint),
+            Self::List(item) => {
+                let words = text.trim();
+                let words = words.strip_prefix('{').unwrap_or(words);
+                let words = words.strip_suffix('}').unwrap_or(words);
+                // A block in the list is not a word.
+                (!words.contains(['{', '}'])).then(|| {
+                    let words = words.split_whitespace().filter(|word| *word != "none");
+                    Value::List(words.map(|word| item.read(word)).collect())
+                })
+            }
             _ => None,
         }
         .unwrap_or_else(|| Value::Text(text.into()))
@@ -76,6 +150,9 @@ impl Form {
     /// Whether a value can be written to a field of this form.
     #[must_use]
     pub fn accepts(&self, value: &Value) -> bool {
+        if let (Self::List(item), Value::List(words)) = (self, value) {
+            return words.iter().all(|word| item.accepts(word));
+        }
         matches!(
             (self, value),
             (Self::Text | Self::Network, Value::Text(_))
@@ -89,6 +166,10 @@ impl Form {
 }
 
 /// One field of a kind.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a separate fact of the catalogue about one field, not a state"
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Field {
     /// The catalogue's name, which wrappers use.
@@ -109,6 +190,9 @@ pub struct Field {
     /// Words that the field takes besides the values of its form, such as
     /// `none` for a setting that a profile can clear.
     pub keywords: Vec<Box<str>>,
+    /// The keywords are all the words that the field, or an item of its list,
+    /// takes. Without this mark they are only the words that are known.
+    pub closed: bool,
     /// The device sets the field, so a saved configuration does not have it.
     pub device: bool,
     /// Configuration text does not describe the field. A word for it in text
@@ -147,6 +231,7 @@ impl Field {
             omitted: None,
             fixed: false,
             keywords: vec![],
+            closed: false,
             device: false,
             not_in_text: false,
         }
@@ -185,6 +270,13 @@ impl Field {
     #[must_use]
     pub fn keywords(mut self, words: &[&str]) -> Self {
         self.keywords = words.iter().map(|&word| word.into()).collect();
+        self
+    }
+
+    /// Mark the keywords as all the words that the field takes.
+    #[must_use]
+    pub fn closed(mut self) -> Self {
+        self.closed = true;
         self
     }
 

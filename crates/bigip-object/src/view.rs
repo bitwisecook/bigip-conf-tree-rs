@@ -961,8 +961,14 @@ impl<'n> Names<'n> {
         for field in &known.fields {
             // A source leaves out a default. The schema gives it back.
             let word = input.words.remove(&*field.name);
+            let list = input.lists.remove(&*field.name);
+            if let (Form::List(item), Some(words)) = (&field.form, &list) {
+                let words = words.iter().map(|word| item.read(word)).collect();
+                values.insert(field.name.clone(), Value::List(words));
+                continue;
+            }
             let word = word.or_else(|| field.omitted.clone());
-            let mut names: Vec<Box<str>> = input.lists.remove(&*field.name).unwrap_or_default();
+            let mut names: Vec<Box<str>> = list.unwrap_or_default();
             match (&field.form, word) {
                 (Form::Monitors(_), Some(text)) => {
                     let (rule, monitors) = monitors(&text);

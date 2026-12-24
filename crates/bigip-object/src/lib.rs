@@ -51,7 +51,7 @@ pub use identity::ObjectId;
 pub use input::{CodeName, Input, Span};
 pub use kind::{Kind, ObjectRef};
 pub use observation::{Activation, Applier, Observation, Presence, Provenance, Unapplied};
-pub use schema::{Field, Form, KindSchema, Schema};
+pub use schema::{Field, Form, Item, KindSchema, Schema};
 pub use state::{FieldState, Origin, UnreadReason};
 pub use value::{Address, Endpoint, Prefix, Value, escape, is_verbatim, unescape};
 pub use view::{
