@@ -68,6 +68,14 @@ pub fn settings(body: &str) -> Vec<Setting> {
         .collect()
 }
 
+/// As [`settings`], or `None` if text follows the quotation mark that ends a
+/// value, so that the value can be longer than what [`settings`] gives.
+#[must_use]
+pub fn clear_settings(body: &str) -> Option<Vec<Setting>> {
+    let (_, unclear) = helpers::parse_properties_of("", body);
+    unclear.is_none().then(|| settings(body))
+}
+
 /// The words of a header or a value, with the quotes of each word removed.
 #[must_use]
 pub fn words(text: &str) -> Vec<String> {
@@ -83,6 +91,13 @@ pub fn unquote(word: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_without_a_clear_end_gives_no_settings() {
+        assert_eq!(clear_settings("\n    data \"a \"b\" c\"\n"), None);
+        let clear = clear_settings("\n    data \"a \\\"b\\\"\"\n").unwrap();
+        assert_eq!(clear[0].value, "\"a \\\"b\\\"\"");
+    }
 
     #[test]
     fn the_interface_gives_stanzas_settings_and_words() {
