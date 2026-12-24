@@ -454,6 +454,7 @@ impl Catalogue {
             replace_only: model.is_some_and(|m| m.flag("replace-only")),
             device: model.is_some_and(|m| m.flag("device")),
             not_in_text: model.is_some_and(|m| m.flag("not-in-text")),
+            unproven_write: model.is_some_and(|m| m.flag("unproven-write")),
             reviewed: model.is_some_and(|m| m.flag("reviewed")),
             display: fact("display"),
             summary: fact("summary"),
@@ -746,6 +747,8 @@ pub struct FieldEntry {
     pub device: bool,
     /// Configuration text does not describe the field.
     pub not_in_text: bool,
+    /// No result shows yet that the device keeps a value that is written.
+    pub unproven_write: bool,
     /// A pack reviewed the field. Any other field is captured only.
     pub reviewed: bool,
     /// The name to show.
@@ -826,6 +829,9 @@ impl FieldEntry {
         }
         if self.not_in_text {
             field = field.not_in_text();
+        }
+        if self.unproven_write {
+            field = field.unproven_write();
         }
         if self.closed {
             field = field.closed();

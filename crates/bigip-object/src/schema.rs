@@ -203,6 +203,9 @@ pub struct Field {
     /// Configuration text does not describe the field. A word for it in text
     /// states nothing, and the field is unread.
     pub not_in_text: bool,
+    /// No result shows yet that the device keeps a value that is written to the
+    /// field. It can be read, and a plan refuses to change it.
+    pub unproven_write: bool,
 }
 
 impl Field {
@@ -246,6 +249,7 @@ impl Field {
             closed: false,
             device: false,
             not_in_text: false,
+            unproven_write: false,
         }
     }
 
@@ -303,6 +307,13 @@ impl Field {
     #[must_use]
     pub fn not_in_text(mut self) -> Self {
         self.not_in_text = true;
+        self
+    }
+
+    /// Mark as readable, but not yet writable.
+    #[must_use]
+    pub fn unproven_write(mut self) -> Self {
+        self.unproven_write = true;
         self
     }
 }
