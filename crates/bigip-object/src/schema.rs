@@ -77,6 +77,10 @@ pub enum Form {
     Text,
     /// A whole number.
     Integer,
+    /// A point in time. The value is the number of seconds since 1970 in UTC.
+    /// Text without a zone, such as the local time of a device, is no point in
+    /// time and stays text.
+    Time,
     /// On or off.
     Flag,
     /// An address without a port.
@@ -141,6 +145,7 @@ impl Form {
     pub fn read(&self, text: &str) -> Value {
         match self {
             Self::Integer => text.parse().ok().map(Value::Integer),
+            Self::Time => utc(text).map(Value::Integer),
             Self::Flag => match text {
                 "true" | "enabled" | "yes" => Some(Value::Flag(true)),
                 "false" | "disabled" | "no" => Some(Value::Flag(false)),
@@ -176,13 +181,51 @@ impl Form {
         matches!(
             (self, value),
             (Self::Text | Self::Network, Value::Text(_))
-                | (Self::Integer | Self::Monitors(_), Value::Integer(_))
+                | (
+                    Self::Integer | Self::Time | Self::Monitors(_),
+                    Value::Integer(_)
+                )
                 | (Self::Flag, Value::Flag(_))
                 | (Self::Address, Value::Address(_))
                 | (Self::Endpoint(_), Value::Endpoint(_))
                 | (Self::Links(_), Value::List(_))
         )
     }
+}
+
+/// Seconds since 1970 for `2026-12-24T21:42:12Z`. Another form gives `None`.
+fn utc(text: &str) -> Option<i64> {
+    let shape = b"0000-00-00T00:00:00Z";
+    let fits = |(byte, shape): (u8, &u8)| match shape {
+        b'0' => byte.is_ascii_digit(),
+        _ => byte == *shape,
+    };
+    if text.len() != shape.len() || !text.bytes().zip(shape).all(fits) {
+        return None;
+    }
+    let part = |at: usize, length: usize| text[at..at + length].parse::<i64>().ok();
+    let (year, month, day) = (part(0, 4)?, part(5, 2)?, part(8, 2)?);
+    let (hour, minute, second) = (part(11, 2)?, part(14, 2)?, part(17, 2)?);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let longest = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=longest).contains(&day) || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    // A year that starts in March has its leap day at the end.
+    let (year, month) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
+    let days = year * 365 + year.div_euclid(4) - year.div_euclid(100) + year.div_euclid(400);
+    let days = days + (month * 153 + 2) / 5 + day - 1 - 719_468;
+    Some(((days * 24 + hour) * 60 + minute) * 60 + second)
 }
 
 /// One field of a kind.

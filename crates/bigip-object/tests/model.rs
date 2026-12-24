@@ -1155,3 +1155,30 @@ fn an_object_of_an_application_service_does_not_hold_it() {
         assert_eq!(draft.check().is_err(), held, "{field}");
     }
 }
+
+#[test]
+fn a_time_with_its_zone_is_a_number_and_another_text_stays() {
+    let read = |text: &str| Form::Time.read(text);
+    for (text, seconds) in [
+        ("1970-01-01T00:00:00Z", 0),
+        ("1969-12-31T23:59:59Z", -1),
+        ("2000-02-29T12:00:00Z", 951_825_600),
+        ("2026-12-24T21:42:12Z", 1_798_148_532),
+        ("2106-02-07T06:28:15Z", 4_294_967_295),
+    ] {
+        assert_eq!(read(text), Value::Integer(seconds), "{text}");
+    }
+    for text in [
+        "2026-12-24:13:42:12",
+        "2026-12-24T21:42:12",
+        "2026-02-29T00:00:00Z",
+        "2026-12-24T24:00:00Z",
+        "2026-13-24T21:42:12Z",
+        "epoch",
+        "",
+    ] {
+        assert_eq!(read(text), Value::Text(text.into()), "{text}");
+    }
+    assert!(Form::Time.accepts(&Value::Integer(0)));
+    assert!(!Form::Time.accepts(&Value::Text("epoch".into())));
+}

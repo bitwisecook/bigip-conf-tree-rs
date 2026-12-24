@@ -927,6 +927,7 @@ impl FieldEntry {
         Some(match &*self.form {
             "text" => Form::Text,
             "integer" => Form::Integer,
+            "time" => Form::Time,
             "flag" => Form::Flag,
             "address" => Form::Address,
             "endpoint" => Form::Endpoint(to()),
