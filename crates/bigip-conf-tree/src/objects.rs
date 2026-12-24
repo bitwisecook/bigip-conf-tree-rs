@@ -427,7 +427,10 @@ impl Reader<'_> {
                     input.words.insert(name.into(), port_number(&value).into());
                 }
                 _ => {
-                    let value = if is_verbatim(&input.kind, name) {
+                    // BIG-IP 21.1.0.4 shows a variable as it is, without a backslash before
+                    // a quotation mark or a backslash.
+                    let variable = input.kind.path() == "sys/db";
+                    let value = if variable || is_verbatim(&input.kind, name) {
                         unquote(value).to_owned()
                     } else {
                         plain(value)
@@ -664,7 +667,7 @@ mod tests {
 
     #[test]
     fn a_database_variable_ends_at_the_last_quotation_mark_of_its_line() {
-        let source = "sys db tmm.http.p3p {\n    default-value \"a\"b\"\n    value \"CP=\"{}\"\"\n}\n\
+        let source = "sys db tmm.http.p3p {\n    default-value \"a\"b\\\\c\"\n    value \"CP=\"{}\"\"\n}\n\
                       sys db ui.text {\n    value \"\"\n}\n";
         let kind = KindSchema::new("sys db")
             .field(Field::new("value", Form::Text))
@@ -682,7 +685,7 @@ mod tests {
                 }
             };
             assert_eq!(value(&read.inputs[0], "value"), "CP=\"{}\"");
-            assert_eq!(value(&read.inputs[0], "default-value"), "a\"b");
+            assert_eq!(value(&read.inputs[0], "default-value"), "a\"b\\\\c");
             assert_eq!(value(&read.inputs[1], "value"), "");
         }
     }
