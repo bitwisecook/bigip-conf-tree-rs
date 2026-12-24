@@ -49,10 +49,14 @@ pub fn escape(text: &str) -> String {
 }
 
 /// Whether the device keeps the text of a field as it was sent, so its
-/// backslashes belong to the value: the text that a monitor sends and expects.
+/// backslashes belong to the value: the text that a monitor sends and expects,
+/// and the user name of an HTTP monitor.
 /// BIG-IP 21.1.0.4 keeps `\r` there as `\r`, and in a description as `\\r`.
 #[must_use]
 pub fn is_verbatim(kind: &Kind, field: &str) -> bool {
+    if field == "username" {
+        return *kind == Kind::new("ltm monitor http");
+    }
     matches!(field, "send" | "recv" | "recv-disable")
         && ["ltm monitor *", "gtm monitor *"]
             .iter()
