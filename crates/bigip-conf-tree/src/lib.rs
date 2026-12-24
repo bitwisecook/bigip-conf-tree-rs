@@ -13,11 +13,13 @@ pub mod ltm;
 pub mod merge;
 pub mod model;
 pub mod names;
+pub mod object_names;
 pub mod objects;
 pub mod parser;
 pub mod profile_graph;
 pub mod range;
 pub mod refs;
+pub mod registry;
 pub mod tmsh;
 pub mod value;
 
@@ -26,4 +28,4 @@ pub use parser::{BigipConfig, Placed};
 pub use range::{Position, Range};
 
 /// Versioned object schema and native capability evidence.
-pub use tcl_registry::bigip as schema;
+pub use tcl_bigip_schema as schema;

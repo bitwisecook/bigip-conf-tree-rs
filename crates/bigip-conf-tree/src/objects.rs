@@ -20,6 +20,7 @@ use crate::parser::{
     header::{ObjectTypeIndex, parse_generic_header},
     helpers::{parse_list_block, parse_property_occurrences, scan_blocks, unquote},
 };
+use crate::registry::irules_commands;
 
 /// What one piece of configuration text holds.
 #[derive(Debug)]
@@ -47,8 +48,7 @@ pub fn read_objects(source: &str, folder: &str, schema: &Schema) -> ReadObjects 
 /// As [`read_objects`], with one record for each definition.
 pub(crate) fn read_definitions(source: &str, folder: &str, schema: &Schema) -> ReadObjects {
     static TYPES: OnceLock<ObjectTypeIndex> = OnceLock::new();
-    let types =
-        TYPES.get_or_init(|| ObjectTypeIndex::build(tcl_registry::bigip::default_registry()));
+    let types = TYPES.get_or_init(|| ObjectTypeIndex::build(tcl_bigip_schema::default_registry()));
     let (blocks, mut complete) = scan_blocks(source, |_| {});
     let mut inputs = Vec::with_capacity(blocks.len());
     for block in blocks {
@@ -151,7 +151,7 @@ impl ReadObjects {
 pub fn code_names(module: &str, code: &str) -> Vec<CodeName> {
     let commands = irules_commands();
     let mut names = vec![];
-    for found in tcl_irules::extract_irules_object_references(code, Some(module), commands) {
+    for found in tcl_irules::extract_irules_object_references(code, Some(module), commands.into()) {
         let kinds = code_kinds(&found.kinds);
         let name = CodeName {
             command: found.command.into(),
@@ -190,7 +190,7 @@ fn irules(module: &str) -> bool {
 
 /// The model kinds of the kinds that the analyser gives for a name.
 pub(crate) fn code_kinds(found: &[&str]) -> Vec<Kind> {
-    let registry = tcl_registry::bigip::default_registry();
+    let registry = tcl_bigip_schema::default_registry();
     let mut kinds: Vec<Kind> = found
         .iter()
         .filter_map(|kind| registry.get(kind))
@@ -200,14 +200,6 @@ pub(crate) fn code_kinds(found: &[&str]) -> Vec<Kind> {
     kinds.sort();
     kinds.dedup();
     kinds
-}
-
-pub(crate) fn irules_commands() -> &'static tcl_registry::CommandRegistry {
-    static COMMANDS: OnceLock<&'static tcl_registry::CommandRegistry> = OnceLock::new();
-    COMMANDS.get_or_init(|| {
-        let profile = tcl_dialect::DialectProfile::irules();
-        tcl_registry::model::ingress::static_context_for_profile(profile).commands()
-    })
 }
 
 /// The name of an object named after a link and a port, with the port as a

@@ -22,8 +22,9 @@ use bigip_object::{Kind, Object, ObjectRef, Via, View, name::candidates_in_code}
 use tcl_irules::extract_irules_object_references;
 use tcl_lexer::LineIndex;
 
-use crate::objects::{code_kinds, irules_commands, read_definitions, read_view};
+use crate::objects::{code_kinds, read_definitions, read_view};
 use crate::range::Range;
+use crate::registry::irules_commands;
 
 /// A BIG-IP document link: a source [`Range`] (inclusive end, UTF-16 columns)
 /// over the word that names the object, the 0-based line of the stanza of the
@@ -122,7 +123,7 @@ fn code_links(
         .and_then(bigip_object::name::folder)
         .unwrap_or("/Common");
     let mut out = Vec::new();
-    for found in extract_irules_object_references(body, Some(module), irules_commands()) {
+    for found in extract_irules_object_references(body, Some(module), irules_commands().into()) {
         let kinds = code_kinds(&found.kinds);
         let target = candidates_in_code(&found.name, folder)
             .into_iter()

@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use tcl_registry::base_objects::base_object_identities;
-use tcl_registry::profile_defaults::{profile_tmsh_kind, profiles_with_defaults};
+use tcl_bigip_schema::base_objects::base_object_identities;
+use tcl_bigip_schema::profile_defaults::{profile_tmsh_kind, profiles_with_defaults};
 
 use crate::BigipConfig;
 use crate::model::index::ConfigIndex;
@@ -194,7 +194,7 @@ mod tests {
         let h2 = stack("/Tenant/h2");
         assert_eq!(h2.names, ["HTTP2", "TCP"]);
         assert!(h2.complete);
-        let registry = tcl_registry::profiles::ProfileRegistry::build();
+        let registry = crate::registry::profiles();
         assert!(registry.stack_satisfies(&["HTTP"], &h2.names));
 
         let factory = stack("/Common/factory");

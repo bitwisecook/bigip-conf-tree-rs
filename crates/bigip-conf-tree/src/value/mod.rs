@@ -19,8 +19,10 @@ pub mod destination;
 pub mod error;
 pub mod firewall_rule;
 pub mod folder;
+mod grammar;
 pub mod gtm_region_member;
 pub mod ip_range;
+pub mod member_key;
 pub mod monitor_expression;
 pub mod mutation;
 pub mod network;
@@ -32,7 +34,8 @@ pub mod port_set;
 pub mod route_domain;
 pub mod snat_mode;
 
-pub use address::{Address, FQDN, IPAddress, parse_address, try_parse_address};
+pub use crate::object_names::BigIpName;
+pub use address::{Address, FQDN, IPAddress, WildcardAddress, parse_address, try_parse_address};
 pub use attachments::{PersistenceAttachment, ProfileAttachment};
 pub use bigip_list::{BigipList, ListItem, ListItemValue, ListSyntax, SourceSpan};
 pub use cert_key_chain::CertKeyChain;
@@ -41,8 +44,13 @@ pub use destination::{Destination, Endpoint};
 pub use error::ValueError;
 pub use firewall_rule::{FirewallEndpoint, FirewallRule, NatRule};
 pub use folder::{Folder, ObjectPath};
+pub use grammar::{
+    ConfigurationAddress, address_readings, read_address_field, read_address_property,
+};
 pub use gtm_region_member::GtmRegionMember;
 pub use ip_range::IPRange;
+pub use member_key::split_numeric_service;
+pub use member_key::{EmptyServiceSuffix, MemberKey, reference_without_numeric_service};
 pub use monitor_expression::{MonitorExpression, MonitorMode};
 pub use mutation::{ListEdit, ListTransition};
 pub use network::{Cidr, Network};
