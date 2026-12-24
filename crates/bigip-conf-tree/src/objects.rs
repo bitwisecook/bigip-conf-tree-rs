@@ -447,7 +447,7 @@ impl Reader<'_> {
         let (blocks, all) = scan_blocks(inside(value), |_| {});
         self.complete &= all;
         for block in blocks {
-            let header = unquote(&block.header).to_string();
+            let header = plain(&block.header);
             let named_after = schema.get(kind).is_some_and(|k| k.named_after.is_some());
             // A part named after a link has a path. tmsh writes it
             // relative to its current folder, as it writes the object.
@@ -784,6 +784,20 @@ mod tests {
             );
             assert_eq!(&*problem.name, "/Common/p");
         }
+    }
+
+    #[test]
+    fn the_name_of_a_part_has_no_escapes() {
+        let source =
+            "ltm pool /Common/p {\n    members {\n        \"a \\\"b\\\" c\" { }\n    }\n}\n";
+        let mut kinds = schema();
+        kinds = Schema::new(kinds.kinds().cloned().map(|mut kind| {
+            kind.named_after = None;
+            kind
+        }));
+        let read = read_objects(source, "/Common", &kinds);
+        let name = read.inputs[0].parts[0].name.as_deref();
+        assert_eq!(name, Some("a \"b\" c"));
     }
 
     #[test]
