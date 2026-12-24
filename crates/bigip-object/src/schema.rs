@@ -5,6 +5,11 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{Kind, Value};
 
+/// The field that names the application service which made the object. The
+/// device deletes the object with its service, so this link is not a use that
+/// holds the service.
+pub const OWNER: &str = "app-service";
+
 /// What each word of a list is. A word that does not fit, such as `ALL` in a
 /// list of addresses, stays text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
