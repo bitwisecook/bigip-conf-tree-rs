@@ -57,6 +57,118 @@ fn last_quote(bytes: &[u8], start: usize) -> Option<usize> {
     (last > 0).then_some(start + last)
 }
 
+/// The place after the brace that ends a stanza, and whether there is one.
+///
+/// Code and help text can have one quotation mark alone, for example in a comment.
+/// The marks then form other pairs, and the stanza takes in the ones after it. So
+/// if the quotation marks change the result, the end must have a stanza, a comment
+/// or the end of the text after it.
+fn end_of_stanza(source: &str, body_start: usize, variable: bool) -> (usize, bool) {
+    if variable && let Some(end) = end_of_variable(source.as_bytes(), body_start) {
+        return (end, true);
+    }
+    let quoted = matching_brace(source.as_bytes(), body_start, true);
+    let plain = matching_brace(source.as_bytes(), body_start, false);
+    let end = if quoted == plain {
+        quoted
+    } else {
+        let mut both = [plain, quoted];
+        both.sort_by_key(|end| end.unwrap_or(usize::MAX));
+        let good = both.into_iter().flatten();
+        let mut good = good.filter(|end| is_boundary(&source[*end..]));
+        good.next()
+            .or_else(|| next_boundary(source, body_start))
+            .or(quoted)
+    };
+    end.map_or((source.len(), false), |end| (end, true))
+}
+
+/// As [`matching_brace`] with quotation marks, for a database variable: see
+/// [`is_variable`].
+fn end_of_variable(bytes: &[u8], mut pos: usize) -> Option<usize> {
+    let mut depth = 1;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'"' => pos = last_quote(bytes, pos).unwrap_or(pos),
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(pos + 1);
+                }
+            }
+            _ => {}
+        }
+        pos += 1;
+    }
+    None
+}
+
+/// The place after the brace that closes the open one before `pos`. With
+/// `quotes`, a brace between quotation marks does not count.
+fn matching_brace(bytes: &[u8], mut pos: usize, quotes: bool) -> Option<usize> {
+    let mut depth = 1;
+    let mut in_quotes = false;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'\\' => pos += 1,
+            b'"' if quotes => in_quotes = !in_quotes,
+            b'{' if !in_quotes => depth += 1,
+            b'}' if !in_quotes => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(pos + 1);
+                }
+            }
+            _ => {}
+        }
+        pos += 1;
+    }
+    None
+}
+
+/// The first line that has only a brace and a boundary after it.
+fn next_boundary(source: &str, start: usize) -> Option<usize> {
+    let ends = source[start..].match_indices("\n}");
+    let mut ends = ends.map(|(at, brace)| start + at + brace.len());
+    ends.find(|end| is_boundary(&source[*end..]))
+}
+
+/// Whether a stanza can end before this text.
+fn is_boundary(rest: &str) -> bool {
+    let next = rest.trim_start_matches([' ', '\t', '\r']);
+    if !next.is_empty() && !next.starts_with('\n') {
+        return false;
+    }
+    let next = next.trim_start();
+    let line = next.lines().next().unwrap_or_default();
+    let module = line.split(' ').next().unwrap_or_default();
+    line.is_empty() || line.starts_with('#') || MODULES.contains(&module) && line.contains('{')
+}
+
+/// The first word of each stanza of tmsh.
+const MODULES: [&str; 19] = [
+    "analytics",
+    "api-protection",
+    "apm",
+    "asm",
+    "auth",
+    "cli",
+    "cm",
+    "gtm",
+    "ilx",
+    "ltm",
+    "net",
+    "pem",
+    "saas",
+    "security",
+    "sys",
+    "util",
+    "vcmp",
+    "wam",
+    "wom",
+];
+
 /// Scan stanzas and report whether any top-level text could not be parsed.
 /// Scan source blocks and visit comments that occur between stanzas.
 pub fn scan_blocks<'a>(source: &'a str, mut comment: impl FnMut(&'a str)) -> (Vec<Block>, bool) {
@@ -120,28 +232,10 @@ pub fn scan_blocks<'a>(source: &'a str, mut comment: impl FnMut(&'a str)) -> (Ve
         let variable = is_variable(&header);
         let brace_start = pos;
         pos += 1; // skip opening brace
-        let mut depth = 1;
         let body_start = pos;
-        while pos < length && depth > 0 {
-            match bytes[pos] {
-                b'{' => depth += 1,
-                b'}' => depth -= 1,
-                b'"' if variable && let Some(last) = last_quote(bytes, pos) => pos = last,
-                b'\\' if pos + 1 < length => pos += 1,
-                b'"' => {
-                    pos += 1;
-                    while pos < length && bytes[pos] != b'"' {
-                        if bytes[pos] == b'\\' && pos + 1 < length {
-                            pos += 1;
-                        }
-                        pos += 1;
-                    }
-                }
-                _ => {}
-            }
-            pos += 1;
-        }
-        let body_end = if depth == 0 {
+        let (end, closed) = end_of_stanza(source, body_start, variable);
+        pos = end;
+        let body_end = if closed {
             pos - 1
         } else {
             complete = false;
@@ -671,6 +765,40 @@ pub fn tokenise_header(header: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quotation_mark_alone_does_not_take_in_the_next_stanzas() {
+        let pool = "ltm pool /A/p {\n    description \"a } b\"\n}\n";
+        for code in [
+            "    # the 6\" pipe\n    when RULE_INIT { set a 1 }",
+            "    when RULE_INIT {\n        # a \" here\n    }",
+        ] {
+            let rule = format!("ltm rule /A/r {{\n{code}\n}}\n");
+            for text in [
+                rule.clone(),
+                format!("{rule}{pool}"),
+                format!("{rule}{pool}{rule}{pool}"),
+            ] {
+                let (blocks, complete) = scan_blocks(&text, |_| {});
+                assert!(complete, "{text}");
+                let headers: Vec<_> = blocks.iter().map(|one| one.header.as_str()).collect();
+                let expected = text.lines().filter(|line| line.starts_with("ltm "));
+                let expected: Vec<_> = expected.map(|line| line.trim_end_matches(" {")).collect();
+                assert_eq!(headers, expected, "{text}");
+                for block in &blocks {
+                    assert!(text[..block.end_offset].ends_with('}'), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stanza_without_an_end_stops_at_the_end_of_the_text() {
+        let text = "ltm rule /A/r {\n    # a \" here\n";
+        let (blocks, complete) = scan_blocks(text, |_| {});
+        assert!(!complete);
+        assert_eq!(blocks[0].end_offset, text.len());
+    }
 
     #[test]
     fn property_occurrences_preserve_duplicates_without_changing_last_wins() {
