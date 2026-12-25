@@ -53,7 +53,7 @@ pub use input::{CodeName, Input, Span};
 pub use kind::{Kind, ObjectRef};
 pub use observation::{Activation, Applier, Observation, Presence, Provenance, Unapplied};
 pub use range::{Fit, ValueRange, VariableValue};
-pub use schema::{Field, Form, Item, KindSchema, Schema};
+pub use schema::{Field, Form, Item, KindSchema, Schema, utc_text};
 pub use state::{FieldState, Origin, UnreadReason};
 pub use value::{Address, Endpoint, Prefix, ProbeTarget, Value, escape, is_verbatim, unescape};
 pub use view::{
