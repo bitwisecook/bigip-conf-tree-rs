@@ -1250,3 +1250,20 @@ fn numbered_objects_are_in_the_order_of_their_numbers() {
     let names: Vec<_> = pools.filter_map(Object::name).collect();
     assert_eq!(names, ["0", "2", "10", "a", "b"]);
 }
+
+#[test]
+fn a_time_has_one_text_in_utc() {
+    use bigip_object::utc_text;
+    assert_eq!(utc_text(0).as_deref(), Some("1970-01-01T00:00:00Z"));
+    let text = "2026-12-24T21:42:12Z";
+    assert_eq!(utc_text(1_798_148_532).as_deref(), Some(text));
+    // Each day of 800 years, and one second before it.
+    for day in -146_097..146_097 {
+        for seconds in [day * 86_400, day * 86_400 - 1] {
+            let text = utc_text(seconds).unwrap();
+            assert_eq!(Form::Time.read(&text), Value::Integer(seconds), "{text}");
+        }
+    }
+    assert_eq!(utc_text(i64::MAX), None);
+    assert_eq!(utc_text(253_402_300_800), None);
+}

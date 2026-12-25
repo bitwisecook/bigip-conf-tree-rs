@@ -234,6 +234,31 @@ fn utc(text: &str) -> Option<i64> {
     Some(((days * 24 + hour) * 60 + minute) * 60 + second)
 }
 
+/// The text `2026-12-24T21:42:12Z` for seconds since 1970, which [`Form::Time`]
+/// reads. `None` for a year that does not have four digits.
+#[must_use]
+pub fn utc_text(seconds: i64) -> Option<String> {
+    let (days, clock) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    // A year that starts in March has its leap day at the end, and an era has
+    // 400 years.
+    let days = days.checked_add(719_468)?;
+    let (era, day) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (year * 365 + year / 4 - year / 100);
+    let month = (day * 5 + 2) / 153;
+    let day = day - (month * 153 + 2) / 5 + 1;
+    let (carry, month) = if month < 10 {
+        (0, month + 3)
+    } else {
+        (1, month - 9)
+    };
+    let year = era * 400 + year + carry;
+    let (hour, minute, second) = (clock / 3_600, clock / 60 % 60, clock % 60);
+    (0..=9_999)
+        .contains(&year)
+        .then(|| format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"))
+}
+
 /// One field of a kind.
 #[expect(
     clippy::struct_excessive_bools,
