@@ -6,7 +6,7 @@
 //! [`View`]: bigip_object::View
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
 };
 
@@ -365,7 +365,8 @@ impl Reader<'_> {
                 .get_or_insert_with(|| (holder(&properties, after), start + after));
             return;
         }
-        for property in properties {
+        let mut lines: BTreeMap<&str, Option<Vec<Input>>> = BTreeMap::new();
+        for property in &properties {
             let place = start + property.value_start.unwrap_or_default();
             let (key, value) = (property.key.as_str(), property.value.as_str());
             let Some((field, means)) = find(known, key) else {
@@ -400,7 +401,14 @@ impl Reader<'_> {
                     // The text stays beside the blocks, for a write of it.
                     keep(input, name, value);
                     let many = matches!(field.form, Form::Blocks(_));
-                    if let Some(blocks) = self.blocks(kind, value, place, many) {
+                    if many && !value.starts_with('{') && value != "none" {
+                        let entry = self.line_entry(kind, value);
+                        let entries = lines.entry(name).or_insert_with(|| Some(vec![]));
+                        match (entries.as_mut(), entry) {
+                            (Some(entries), Some(entry)) => entries.push(entry),
+                            _ => *entries = None,
+                        }
+                    } else if let Some(blocks) = self.blocks(kind, value, place, many) {
                         input.blocks.insert(name.into(), blocks);
                     }
                 }
@@ -448,6 +456,30 @@ impl Reader<'_> {
                 }
             }
         }
+        for (name, entries) in lines {
+            if let Some(entries) = entries.filter(|entries| have_own_names(entries)) {
+                input.blocks.insert(name.into(), entries);
+            }
+        }
+    }
+
+    /// Read an entry that has its own line, such as `user-defined NAME value` of
+    /// an external monitor.
+    fn line_entry(&self, kind: &Kind, value: &str) -> Option<Input> {
+        let known = self.schema.get(kind)?;
+        let key = known.key.as_deref()?;
+        let mut others = known.fields.iter().filter(|field| *field.name != *key);
+        let (Some(field), None) = (others.next(), others.next()) else {
+            return None;
+        };
+        let words = words(&format!("{{ {value} }}"))?;
+        let [name, value] = words.as_slice() else {
+            return None;
+        };
+        let mut entry = Input::new(kind.clone(), name);
+        entry.words.insert(key.into(), name.clone());
+        entry.words.insert((*field.name).into(), value.clone());
+        Some(entry)
     }
 
     /// Read the nested blocks in a value. `None` if the value does not have the
@@ -492,8 +524,7 @@ impl Reader<'_> {
             self.body(&mut entry, known, &block.header, &block.body, start);
             blocks.push(entry);
         }
-        let names: BTreeSet<_> = blocks.iter().map(|block| &block.name).collect();
-        (all && names.len() == blocks.len()).then_some(blocks)
+        (all && have_own_names(&blocks)).then_some(blocks)
     }
 
     /// Read the parts in a value, one for each block in its braces.
@@ -529,6 +560,12 @@ impl Reader<'_> {
             input.parts.push(part);
         }
     }
+}
+
+/// Whether no two blocks have the same name.
+fn have_own_names(blocks: &[Input]) -> bool {
+    let names: BTreeSet<_> = blocks.iter().map(|block| &block.name).collect();
+    names.len() == blocks.len()
 }
 
 /// The properties that tmsh writes before the code of a code stanza, each on
@@ -975,6 +1012,39 @@ ltm log /P/a {
                 .collect();
             assert_eq!(steps, [("0", "7"), ("1", "8")]);
         }
+    }
+
+    #[test]
+    fn an_entry_with_its_own_line_is_a_block() {
+        let mut variable = KindSchema::new("ltm log variables")
+            .field(Field::new("name", Form::Text))
+            .field(Field::new("value", Form::Text));
+        variable.key = Some("name".into());
+        let form = Form::Blocks(Kind::new("ltm log variables"));
+        let log = KindSchema::new("ltm log").field(Field::new("variables", form));
+        let schema = Schema::new([log, variable]);
+        let read = |lines: &str| {
+            let source = format!("ltm log /P/a {{\n{lines}}}\n");
+            let found = read_objects(&source, "/Common", &schema);
+            assert!(found.complete);
+            let entries = found.inputs[0].blocks.get("variables").cloned();
+            entries.map(|entries| {
+                let pair = |e: &Input| (e.words["name"].to_string(), e.words["value"].to_string());
+                entries.iter().map(pair).collect::<Vec<_>>()
+            })
+        };
+        let two = "    variables HOST a.example\n    variables MY_PATH \"/a b \\\"c\\\"\"\n";
+        assert_eq!(
+            read(two).unwrap(),
+            [
+                ("HOST".into(), "a.example".into()),
+                ("MY_PATH".into(), "/a b \"c\"".into())
+            ]
+        );
+        assert_eq!(read("    variables none\n").unwrap(), []);
+        // A line in another form, or a name that comes twice, leaves only text.
+        assert_eq!(read("    variables A 1\n    variables B\n"), None);
+        assert_eq!(read("    variables A 1\n    variables A 2\n"), None);
     }
 
     #[test]
