@@ -475,9 +475,14 @@ impl Reader<'_> {
             }) {
                 name = full(&name, self.folder);
             }
-            // A name that no key describes stays in the text.
-            if key.is_none() && name != position.to_string() {
-                return None;
+            // tmsh writes a block without a name with an empty header, or with
+            // its number. A name that no key describes stays in the text.
+            if key.is_none() {
+                let number = position.to_string();
+                if !name.is_empty() && name != number {
+                    return None;
+                }
+                name = number;
             }
             let mut entry = Input::new(kind.clone(), &name);
             if let Some(key) = key {
@@ -945,6 +950,31 @@ ltm publisher /P/p { }
         draft.delete(log).unwrap();
         draft.delete(publisher).unwrap();
         assert_eq!(draft.check(), Ok(()));
+    }
+
+    #[test]
+    fn a_block_without_a_name_has_its_position_as_its_name() {
+        let source = "\
+ltm log /P/a {
+    steps {
+        {
+            size 7
+        }
+        {
+            size 8
+        }
+    }
+}
+";
+        for source in [source.to_owned(), source.replace(['\n'], " ")] {
+            let read = read_objects(&source, "/P", &blocks());
+            assert!(read.complete);
+            let steps = read.inputs[0].blocks["steps"].iter();
+            let steps: Vec<_> = steps
+                .map(|step| (step.name.as_deref().unwrap(), &*step.words["size"]))
+                .collect();
+            assert_eq!(steps, [("0", "7"), ("1", "8")]);
+        }
     }
 
     #[test]
