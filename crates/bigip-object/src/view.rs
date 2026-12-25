@@ -826,6 +826,7 @@ pub(crate) fn not_configured(object: ObjectRef, field: &str) -> LinkError {
 
 type SortKey<'i> = (
     &'i Kind,
+    (bool, Option<u64>),
     &'i Option<Box<str>>,
     &'i Vec<Box<str>>,
     &'i BTreeMap<Box<str>, Vec<Box<str>>>,
@@ -834,7 +835,16 @@ type SortKey<'i> = (
 
 fn sort_key(input: &Input) -> SortKey<'_> {
     let i = input;
-    (&i.kind, &i.name, &i.unread, &i.lists, &i.words)
+    // The names of numbered entries are positions, so 10 comes after 2.
+    let number = i.name.as_deref().and_then(|name| name.parse::<u64>().ok());
+    (
+        &i.kind,
+        (number.is_none(), number),
+        &i.name,
+        &i.unread,
+        &i.lists,
+        &i.words,
+    )
 }
 
 /// Give every object a position, owners before their parts, sorted so that the

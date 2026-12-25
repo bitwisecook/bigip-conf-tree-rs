@@ -1241,3 +1241,12 @@ fn a_probe_target_can_leave_the_address_or_the_port_to_the_member() {
         );
     }
 }
+
+#[test]
+fn numbered_objects_are_in_the_order_of_their_numbers() {
+    let names = ["10", "b", "2", "a", "0"].map(|name| Input::new("ltm pool", name));
+    let view = View::build("lab", &schema(), Coverage::Everything, names.into()).unwrap();
+    let pools = view.of_kind(&Kind::new("ltm pool"));
+    let names: Vec<_> = pools.filter_map(Object::name).collect();
+    assert_eq!(names, ["0", "2", "10", "a", "b"]);
+}
