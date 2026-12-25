@@ -62,9 +62,13 @@ fn last_quote(bytes: &[u8], start: usize) -> Option<usize> {
 /// Code and help text can have one quotation mark alone, for example in a comment.
 /// The marks then form other pairs, and the stanza takes in the ones after it. So
 /// if the quotation marks change the result, the end must have a stanza, a comment
-/// or the end of the text after it.
-fn end_of_stanza(source: &str, body_start: usize, variable: bool) -> (usize, bool) {
-    if variable && let Some(end) = end_of_variable(source.as_bytes(), body_start) {
+/// or the end of the text after it. If both ends have one, code ends at the first
+/// one. In each other stanza the marks are pairs, so text between them that looks
+/// like a stanza is still text.
+fn end_of_stanza(source: &str, header: &str, body_start: usize) -> (usize, bool) {
+    if is_variable(header)
+        && let Some(end) = end_of_variable(source.as_bytes(), body_start)
+    {
         return (end, true);
     }
     let quoted = matching_brace(source.as_bytes(), body_start, true);
@@ -73,7 +77,11 @@ fn end_of_stanza(source: &str, body_start: usize, variable: bool) -> (usize, boo
         quoted
     } else {
         let mut both = [plain, quoted];
-        both.sort_by_key(|end| end.unwrap_or(usize::MAX));
+        if has_code(header) {
+            both.sort_by_key(|end| end.unwrap_or(usize::MAX));
+        } else {
+            both.reverse();
+        }
         let good = both.into_iter().flatten();
         let mut good = good.filter(|end| is_boundary(&source[*end..]));
         good.next()
@@ -81,6 +89,18 @@ fn end_of_stanza(source: &str, body_start: usize, variable: bool) -> (usize, boo
             .or(quoted)
     };
     end.map_or((source.len(), false), |end| (end, true))
+}
+
+/// Whether the body of a stanza has code, in which a quotation mark can stand alone.
+fn has_code(header: &str) -> bool {
+    const KINDS: [&str; 5] = [
+        "ltm rule ",
+        "gtm rule ",
+        "cli script ",
+        "sys application template ",
+        "sys icall script ",
+    ];
+    KINDS.iter().any(|kind| header.starts_with(kind))
 }
 
 /// As [`matching_brace`] with quotation marks, for a database variable: see
@@ -229,11 +249,10 @@ pub fn scan_blocks<'a>(source: &'a str, mut comment: impl FnMut(&'a str)) -> (Ve
         }
 
         let header = source[header_start..pos].trim().to_owned();
-        let variable = is_variable(&header);
         let brace_start = pos;
         pos += 1; // skip opening brace
         let body_start = pos;
-        let (end, closed) = end_of_stanza(source, body_start, variable);
+        let (end, closed) = end_of_stanza(source, &header, body_start);
         pos = end;
         let body_end = if closed {
             pos - 1
@@ -790,6 +809,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_text_that_looks_like_a_stanza_stays_text() {
+        let node = "ltm node /A/n {\n    description \"x\n}\nltm pool /A/no {\n}\n\"\n}\n";
+        let text = format!("{node}ltm pool /A/p {{\n}}\n");
+        let (blocks, complete) = scan_blocks(&text, |_| {});
+        assert!(complete);
+        let headers: Vec<_> = blocks.iter().map(|one| one.header.as_str()).collect();
+        assert_eq!(headers, ["ltm node /A/n", "ltm pool /A/p"]);
     }
 
     #[test]
