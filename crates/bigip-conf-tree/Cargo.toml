@@ -14,11 +14,11 @@ authors.workspace = true
 
 [dependencies]
 bigip-object = { path = "../bigip-object" }
-tcl-dialect = { git = "https://github.com/bitwisecook/tcl-lsp", tag = "bigip-integration-v1" }
-tcl-lexer = { git = "https://github.com/bitwisecook/tcl-lsp", tag = "bigip-integration-v1" }
-tcl-registry = { git = "https://github.com/bitwisecook/tcl-lsp", tag = "bigip-integration-v1" }
-tcl-irules = { git = "https://github.com/bitwisecook/tcl-lsp", tag = "bigip-integration-v1" }
-tcl-core-types = { git = "https://github.com/bitwisecook/tcl-lsp", tag = "bigip-integration-v1" }
+tcl-dialect = { git = "https://github.com/bitwisecook/tcl-lsp", tag = "bigip-integration-v1-traffic-map" }
+tcl-lexer = { git = "https://github.com/bitwisecook/tcl-lsp", tag = "bigip-integration-v1-traffic-map" }
+tcl-registry = { git = "https://github.com/bitwisecook/tcl-lsp", tag = "bigip-integration-v1-traffic-map" }
+tcl-irules = { git = "https://github.com/bitwisecook/tcl-lsp", tag = "bigip-integration-v1-traffic-map" }
+tcl-core-types = { git = "https://github.com/bitwisecook/tcl-lsp", tag = "bigip-integration-v1-traffic-map" }
 serde = { workspace = true }
 serde_json = "1"
 thiserror = "2"
