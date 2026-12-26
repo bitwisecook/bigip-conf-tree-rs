@@ -27,3 +27,12 @@ jobs:
       - run: cargo fmt --all --check
       - run: mbx clippy --locked --workspace --all-features --all-targets -- -D warnings -A clippy::assert_is_empty
       - run: mbx test --locked --workspace --all-features
+      - name: Build the Rust API reference
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: cargo doc --locked --workspace --no-deps --all-features
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: rust-api-reference
+          path: target/doc
+          if-no-files-found: error
