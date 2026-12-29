@@ -156,17 +156,22 @@ fn end_of_stanza(source: &str, body_start: usize, header: &str) -> (usize, bool)
         return (end, true);
     }
     let bytes = source.as_bytes();
-    let quoted = matching_brace(bytes, body_start, true);
-    let plain = matching_brace(bytes, body_start, false);
+    let is_one_of = |kinds: &[&str]| kinds.iter().any(|kind| header.starts_with(kind));
+    let is_code = is_one_of(&CODE);
+    let marks = if is_code || is_one_of(&RULES) {
+        Marks::Quotes
+    } else {
+        Marks::QuotesAndComments
+    };
+    let quoted = matching_brace(bytes, body_start, marks);
+    let plain = matching_brace(bytes, body_start, Marks::Braces);
     let is_sure = |end: usize| {
         let rest = &source[end..];
         quoted == plain || is_new_line(rest) || is_boundary(rest)
     };
-    let is_one_of = |kinds: &[&str]| kinds.iter().any(|kind| header.starts_with(kind));
     if let Some(end) = plain.filter(|_| is_one_of(&RULES)) {
         return (end, true);
     }
-    let is_code = is_one_of(&CODE);
     let end = quoted
         .filter(|end| !is_code && is_sure(*end))
         .or_else(|| end_of_code(source, body_start, plain, quoted));
@@ -211,14 +216,27 @@ fn end_of_variable(bytes: &[u8], mut pos: usize) -> Option<usize> {
     None
 }
 
-/// The place after the brace that closes the open one before `pos`. With
-/// `quotes`, a brace between quotation marks does not count.
-fn matching_brace(bytes: &[u8], mut pos: usize, quotes: bool) -> Option<usize> {
+/// What hides a brace from [`matching_brace`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Marks {
+    Braces,
+    Quotes,
+    /// The shell ignores a line that starts with `#`, so its marks do not count.
+    QuotesAndComments,
+}
+
+/// The place after the brace that closes the open one before `pos`.
+fn matching_brace(bytes: &[u8], mut pos: usize, marks: Marks) -> Option<usize> {
+    let quotes = marks != Marks::Braces;
     let mut depth = 1;
     let mut in_quotes = false;
     while pos < bytes.len() {
         match bytes[pos] {
             b'\\' => pos += 1,
+            b'#' if marks == Marks::QuotesAndComments && !in_quotes && starts_line(bytes, pos) => {
+                let line = bytes[pos..].iter().position(|byte| *byte == b'\n')?;
+                pos += line;
+            }
             b'"' if quotes => in_quotes = !in_quotes,
             b'{' if !in_quotes => depth += 1,
             b'}' if !in_quotes => {
@@ -232,6 +250,13 @@ fn matching_brace(bytes: &[u8], mut pos: usize, quotes: bool) -> Option<usize> {
         pos += 1;
     }
     None
+}
+
+/// Whether only spaces are before `pos` on its line.
+fn starts_line(bytes: &[u8], pos: usize) -> bool {
+    let before = bytes[..pos].iter().rev();
+    let before = before.take_while(|byte| **byte != b'\n');
+    before.copied().all(|byte| byte.is_ascii_whitespace())
 }
 
 /// The first line that has only a brace and a boundary after it.
@@ -1064,5 +1089,15 @@ mod tests {
             regions,
             ["{\n# a \" here\n}", "{ }", "{\n    members { }\n}"]
         );
+    }
+
+    #[test]
+    fn a_comment_in_a_stanza_does_not_end_it() {
+        let text =
+            "ltm pool /A/p {\n    # } it's \" here\n    monitor /A/m\n}\nltm pool /A/q { }\n";
+        let blocks = extract_blocks(text);
+        let bodies: Vec<_> = blocks.iter().map(|block| block.body.as_str()).collect();
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[0].contains("monitor /A/m"));
     }
 }
