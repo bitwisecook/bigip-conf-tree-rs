@@ -70,7 +70,12 @@ fn end_of_stanza(source: &str, body_start: usize, header: &str) -> (usize, bool)
         quoted == plain || is_new_line(rest) || is_boundary(rest)
     };
     let is_one_of = |kinds: &[&str]| kinds.iter().any(|kind| header.starts_with(kind));
-    if let Some(end) = plain.filter(|_| is_one_of(&RULES)) {
+    // BIG-IP refuses a rule with a brace alone, but the stanzas after it must stay.
+    let is_last_brace = |end: usize| {
+        let line = source[end..].lines().next().unwrap_or_default().trim();
+        line.is_empty() || is_header(line)
+    };
+    if let Some(end) = plain.filter(|end| is_one_of(&RULES) && is_last_brace(*end)) {
         return (end, true);
     }
     let is_code = is_one_of(&CODE);
@@ -720,6 +725,12 @@ mod tests {
         ] {
             check_code("ltm rule", code);
             check_code("cli script", code);
+        }
+        for code in [
+            "    set x \"a}b\"\n    if { 1 } { }",
+            "    set x \"a\\\"}b\"",
+        ] {
+            check_code("ltm rule", code);
         }
         for code in [
             "    when RULE_INIT {\n        # a { here\n    }",
