@@ -54,6 +54,8 @@ pub enum EditError {
     BadName(Box<str>),
     /// Several objects have this name, and nothing known tells them apart.
     Repeated(ObjectRef),
+    /// The object is a nested block, which is only for reading.
+    InBlock(ObjectRef),
     /// The name comes from another object, so that one has to be renamed.
     NamedAfter {
         /// The object whose name was to change.
@@ -81,6 +83,7 @@ impl fmt::Display for EditError {
             Self::WrongValue { field, value } => write!(f, "{field} does not accept {value:?}"),
             Self::BadName(name) => write!(f, "{name:?} is not a full path"),
             Self::Repeated(object) => write!(f, "more than one object is {object}"),
+            Self::InBlock(object) => write!(f, "{object} is only for reading"),
             Self::NamedAfter { object, source } => {
                 write!(f, "{object} is named after {source}: rename that instead")
             }
@@ -371,6 +374,7 @@ impl Draft {
             kind,
             name,
             parent,
+            block: None,
             values,
             links: vec![],
             repeated: false,
@@ -380,7 +384,9 @@ impl Draft {
         Ok(self.handle(id))
     }
 
-    /// Set a field that is not a link.
+    /// Set a field that is not a link, or a field of any form to one of the
+    /// words in its [`keywords`](Field::keywords). A word replaces the links of
+    /// the field. In a list, the words are for its items.
     ///
     /// # Errors
     /// Refuses an unknown field, or a value that does not fit it.
@@ -392,7 +398,8 @@ impl Draft {
     ) -> Result<(), EditError> {
         let (id, value) = (self.own(object)?, value.into());
         let known = self.field(id, field)?;
-        if !known.form.accepts(&value) {
+        let is_word = known.takes_word(&value);
+        if !is_word && !known.form.accepts(&value) {
             return Err(EditError::WrongValue {
                 field: field.into(),
                 value,
@@ -400,7 +407,12 @@ impl Draft {
         }
         let name = known.name.clone();
         self.given.insert((id, name.clone()));
-        self.edit(id).values.insert(name, value);
+        let node = self.edit(id);
+        if is_word {
+            node.links
+                .retain(|link| link.field != name || !link.via.is_field());
+        }
+        node.values.insert(name, value);
         Ok(())
     }
 
@@ -424,13 +436,19 @@ impl Draft {
         if matches!(known.form, Form::Link(_)) && targets.len() != 1 {
             return Err(self.wrong_link(field, known.form.targets(), &targets));
         }
-        let name = known.name.clone();
-        let links = &mut self.edit(id).links;
-        links.retain(|link| link.field != name || link.via != Via::Field);
+        let (name, via) = (known.name.clone(), known.via());
+        let word = self.node(id).and_then(|node| node.values.get(&name));
+        let was_word = word.is_some_and(|value| known.takes_word(value));
+        let node = self.edit(id);
+        if was_word {
+            node.values.remove(&name);
+        }
+        let links = &mut node.links;
+        links.retain(|link| link.field != name || !link.via.is_field());
         links.extend(targets.into_iter().map(|target| Link {
             field: name.clone(),
             target: Target::Object(target),
-            via: Via::Field,
+            via,
         }));
         Ok(())
     }
@@ -448,7 +466,7 @@ impl Draft {
         let node = self.edit(id);
         node.values.remove(&name);
         node.links
-            .retain(|link| link.field != name || link.via != Via::Field);
+            .retain(|link| link.field != name || !link.via.is_field());
         Ok(())
     }
 
@@ -499,11 +517,16 @@ impl Draft {
             let (fields, text): (Vec<_>, Vec<_>) = self
                 .links_to(id)
                 .into_iter()
+                .filter(|(_, link)| link.via != Via::Mention)
+                .filter(|(_, link)| link.via != Via::Field || *link.field != *crate::schema::OWNER)
                 .partition(|(_, link)| link.via == Via::Field);
             let users = |found: Vec<(NodeId, &Link)>| -> Vec<_> {
-                let user = |(user, link): (NodeId, &Link)| User {
-                    object: self.describe(user),
-                    field: link.field.clone(),
+                let user = |(user, link): (NodeId, &Link)| {
+                    let (owner, path) = self.holder(user, &link.field);
+                    User {
+                        object: self.describe(owner),
+                        field: path.into(),
+                    }
                 };
                 found.into_iter().map(user).collect()
             };
@@ -598,9 +621,10 @@ impl Draft {
                     && other != home
                     && other != "Common"
                 {
+                    let (user, field) = self.holder(id, &link.field);
                     refusals.push(Refusal::NotVisible {
-                        user: self.describe(id),
-                        field: link.field.clone(),
+                        user: self.describe(user),
+                        field: field.into(),
                         target: self.describe(target),
                     });
                 }
@@ -703,7 +727,11 @@ impl Draft {
     }
 
     fn field(&self, id: NodeId, field: &str) -> Result<&Field, EditError> {
-        let kind = &self.node(id).ok_or(EditError::Deleted)?.kind;
+        let node = self.node(id).ok_or(EditError::Deleted)?;
+        if node.block.is_some() {
+            return Err(EditError::InBlock(self.describe(id)));
+        }
+        let kind = &node.kind;
         let known = self.known(kind)?.get(field);
         known.ok_or_else(|| EditError::NoSuchField {
             kind: kind.clone(),
@@ -819,8 +847,11 @@ impl<'d> Entry<'d> {
     /// Objects that are part of it.
     #[must_use]
     pub fn parts(self) -> Vec<Self> {
-        let parts = self.draft.parts_of(self.id);
-        parts.into_iter().map(|id| self.at(id)).collect()
+        let parts = self.draft.parts_of(self.id).into_iter();
+        parts
+            .map(|id| self.at(id))
+            .filter(|part| part.node().block.is_none())
+            .collect()
     }
 
     /// The object, to pass back to the draft.

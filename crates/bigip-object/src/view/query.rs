@@ -27,6 +27,9 @@ impl Indexes {
     pub(super) fn new(inner: &Inner) -> Self {
         let mut indexes = Self::default();
         for (index, node) in inner.nodes.iter().enumerate() {
+            if node.block.is_some() {
+                continue;
+            }
             let id = NodeId::at(index);
             indexes.kinds.entry(node.kind.clone()).or_default().push(id);
             let mut top = id;
@@ -340,7 +343,13 @@ impl<'v> Object<'v> {
     pub fn observation(self) -> Option<&'v Observation> {
         match self.parent() {
             None => self.view.observation(self.reference()),
-            Some(owner) => owner.observation()?.parts.get(self.name()?),
+            // Two kinds of parts can have one name, so the key decides.
+            Some(owner) => {
+                let owner = owner.observation()?;
+                let blocks = owner.blocks.values().flatten();
+                let mut inside = owner.parts.values().chain(blocks);
+                inside.find(|part| part.key == *self.reference())
+            }
         }
     }
 
@@ -363,7 +372,7 @@ impl<'v> Object<'v> {
             let names: Vec<Value> = self
                 .links_at(name)
                 .into_iter()
-                .filter(|link| link.via == Via::Field)
+                .filter(|link| link.via.is_field())
                 .map(|link| match link.target {
                     Ok(target) => Value::Text(target.name().unwrap_or_default().into()),
                     Err(error) => Value::Text(error.target.unwrap_or_default()),
@@ -417,8 +426,8 @@ impl<'v> Object<'v> {
                         object: self.reference().clone(),
                         field: (*link.field).into(),
                         target: Some(name.clone()),
-                        kinds: kinds.clone(),
-                        reason: view.reason(kinds),
+                        kinds: view.kinds_of(name, kinds),
+                        reason: view.reason(&view.kinds_of(name, kinds)),
                     }),
                 },
                 via: link.via,
@@ -461,12 +470,13 @@ impl<'v> Object<'v> {
                 let parts: Vec<_> = object
                     .parts()
                     .filter(|part| part.kind().as_str().rsplit(' ').next() == Some(step))
+                    .chain(object.blocks(step))
                     .map(Ok)
                     .collect();
                 let links: Vec<_> = object
                     .links_at(step)
                     .into_iter()
-                    .filter(|link| link.via == Via::Field)
+                    .filter(|link| link.via.is_field())
                     .map(|link| link.target)
                     .collect();
                 if !parts.is_empty() || !links.is_empty() {
@@ -486,7 +496,9 @@ impl<'v> Object<'v> {
     fn is_part_field(self, step: &str) -> bool {
         let schema = self.view.schema();
         let field = schema.get(self.kind()).and_then(|k| k.get(step));
-        field.is_some_and(|field| matches!(field.form, crate::Form::Parts(_)))
+        field.is_some_and(|field| {
+            matches!(field.form, crate::Form::Parts(_)) || field.form.block().is_some()
+        })
     }
 
     /// Each object reachable from this one, one time, with the steps to it. A
@@ -514,7 +526,8 @@ impl<'v> Object<'v> {
                             next.push((target, Some(link.field)));
                         }
                     }
-                    next.extend(object.parts().map(|part| (part, None)));
+                    let inside = object.view.parts_of(object.id).iter();
+                    next.extend(inside.map(|&id| (object.at(id), None)));
                 }
                 Direction::UsedBy => {
                     next.extend(

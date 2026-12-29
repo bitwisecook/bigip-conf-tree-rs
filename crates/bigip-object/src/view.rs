@@ -7,6 +7,7 @@ use std::{
     fmt,
     hash::{Hash, Hasher},
     sync::Arc,
+    time::SystemTime,
 };
 
 use crate::{
@@ -28,6 +29,17 @@ pub enum Coverage {
     Everything,
     /// These kinds, each read in full in every partition.
     Kinds(BTreeSet<Kind>),
+}
+
+/// Why the source refused to read a kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadRefusal {
+    /// The class of the error, such as `denied`.
+    pub class: Box<str>,
+    /// The code of the error.
+    pub code: Box<str>,
+    /// What the source said.
+    pub message: Box<str>,
 }
 
 /// Why objects do not make a view.
@@ -128,11 +140,17 @@ struct Inner {
     references: Vec<ObjectRef>,
     index: HashMap<ObjectRef, NodeId>,
     parts: Vec<Vec<NodeId>>,
+    /// For each link in a nested block, the object around it and the path.
+    held: HashMap<(NodeId, Arc<str>), (NodeId, Box<str>)>,
     users: Vec<Vec<NodeId>>,
     indexes: query::Indexes,
     /// The facts of the load, with their sources, by key. A present object
     /// is also a node.
     observations: BTreeMap<ObjectRef, Observation>,
+    read_at: Option<SystemTime>,
+    /// What the load asked for and got, also where that proves nothing.
+    read: Coverage,
+    refused: BTreeMap<Kind, ReadRefusal>,
 }
 
 impl View {
@@ -220,13 +238,17 @@ impl View {
         let mut inner = Inner {
             authority: authority.into(),
             schema: schema.clone(),
+            read: coverage.clone(),
             coverage,
             references: Vec::with_capacity(nodes.len()),
             index: HashMap::with_capacity(nodes.len()),
             parts: vec![vec![]; nodes.len()],
+            held: HashMap::new(),
             users: vec![vec![]; nodes.len()],
             indexes: query::Indexes::default(),
             observations: BTreeMap::new(),
+            read_at: None,
+            refused: BTreeMap::new(),
             nodes,
         };
         for id in inner.ids() {
@@ -238,6 +260,13 @@ impl View {
             let node = &inner.nodes[id.index()];
             if let Some(parent) = node.parent {
                 inner.parts[parent.index()].push(id);
+            }
+            if node.block.is_some() {
+                for link in &node.links {
+                    let (owner, path) = inner.holder(id, &link.field);
+                    let place = (id, link.field.clone());
+                    inner.held.insert(place, (owner, path.into()));
+                }
             }
             for link in &node.links {
                 if let Target::Object(target) = link.target {
@@ -274,6 +303,61 @@ impl View {
             .map(|observation| (observation.key.clone(), observation))
             .collect();
         Self(Arc::new(inner))
+    }
+
+    /// The view with the time when its oldest answer was read.
+    #[must_use]
+    pub fn with_read_at(self, time: SystemTime) -> Self {
+        let mut inner = Arc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone());
+        inner.read_at = Some(time);
+        Self(Arc::new(inner))
+    }
+
+    /// When the read of the oldest answer in the view started, if the source
+    /// tells it. A view that a cache helped to make can be older than its load.
+    #[must_use]
+    pub fn read_at(&self) -> Option<SystemTime> {
+        self.0.read_at
+    }
+
+    /// The view with what its load read, and the kinds that the source refused.
+    /// The account may not see each object of a kind that was read, so only
+    /// [`Self::coverage`] proves that an object is not there.
+    #[must_use]
+    pub fn with_read(self, read: Coverage, refused: BTreeMap<Kind, ReadRefusal>) -> Self {
+        let mut inner = Arc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone());
+        inner.read = read;
+        inner.refused = refused;
+        Self(Arc::new(inner))
+    }
+
+    /// Whether the load read the list of a kind, or the objects that have it as
+    /// a part.
+    #[must_use]
+    pub fn has_read(&self, kind: &Kind) -> bool {
+        let part_of = |read: &Kind| {
+            let rest = kind.as_str().strip_prefix(read.as_str());
+            rest.is_some_and(|rest| rest.starts_with(' '))
+        };
+        match &self.0.read {
+            Coverage::Everything => true,
+            Coverage::Kinds(kinds) => kinds.iter().any(|read| kind.is(read) || part_of(read)),
+        }
+    }
+
+    /// The kinds that the source refused to read, with the reasons. The view
+    /// has no complete list of such a kind.
+    #[must_use]
+    pub fn refused(&self) -> &BTreeMap<Kind, ReadRefusal> {
+        &self.0.refused
+    }
+
+    /// Why a kind is not in the view, if the source refused it or a family of it.
+    #[must_use]
+    pub fn refusal(&self, kind: &Kind) -> Option<&ReadRefusal> {
+        let mut refused = self.0.refused.iter();
+        let found = refused.find(|(refused, _)| kind.is(refused) || refused.is(kind));
+        found.map(|(_, refusal)| refusal)
     }
 
     /// The observation of a key, from the load that made the view.
@@ -344,18 +428,18 @@ impl View {
         }
     }
 
-    /// Find an object.
+    /// Find an object. Settings such as `sys dns` have no name or an empty name.
     #[must_use]
     pub fn get(&self, reference: &ObjectRef) -> Option<Object<'_>> {
-        self.0
-            .index
-            .get(reference)
-            .map(|&id| Object { view: self, id })
+        let found = self.0.index.get(reference);
+        found.map(|&id| Object { view: self, id })
     }
 
-    /// Every object, including parts, in order of kind and name.
+    /// Every object, including parts, in order of kind and name. A nested block
+    /// is not an object: see [`Object::blocks`].
     pub fn objects(&self) -> impl Iterator<Item = Object<'_>> {
-        self.ids().into_iter().map(|id| Object { view: self, id })
+        let objects = self.ids().into_iter().map(|id| Object { view: self, id });
+        objects.filter(|object| object.node().block.is_none())
     }
 
     /// Start changing a copy. The view itself does not change.
@@ -379,6 +463,19 @@ impl View {
 
     pub(crate) fn parts_of(&self, id: NodeId) -> &[NodeId] {
         self.0.parts.get(id.index()).map_or(&[], Vec::as_slice)
+    }
+
+    /// The kinds that an object of this name can have. An object that BIG-IP
+    /// supplies has only its own.
+    fn kinds_of(&self, name: &str, kinds: &[Kind]) -> Vec<Kind> {
+        let supplied = self.0.schema.supplied_names.get(name);
+        let mut known: Vec<Kind> = supplied.cloned().unwrap_or_default();
+        known.retain(|kind| kinds.iter().any(|wanted| kind.is(wanted)));
+        if known.is_empty() {
+            kinds.to_vec()
+        } else {
+            known
+        }
     }
 
     /// Why an object that could be any of these kinds is not here.
@@ -498,8 +595,19 @@ impl<'v> Object<'v> {
 
     /// Objects that are part of it, such as a pool's members.
     pub fn parts(self) -> impl Iterator<Item = Self> + use<'v> {
-        let parts = self.view.parts_of(self.id);
-        parts.iter().map(move |&id| self.at(id))
+        let parts = self.view.parts_of(self.id).iter();
+        parts
+            .map(move |&id| self.at(id))
+            .filter(|part| part.node().block.is_none())
+    }
+
+    /// The nested blocks that a field holds, in order. A field with one block,
+    /// such as the `explicit-proxy` of an HTTP profile, gives at most one.
+    pub fn blocks(self, field: &str) -> impl Iterator<Item = Self> + use<'v, '_> {
+        let inside = self.view.parts_of(self.id).iter();
+        inside
+            .map(move |&id| self.at(id))
+            .filter(move |block| block.node().block.as_deref() == Some(field))
     }
 
     /// A field that is not a link, if it is set.
@@ -552,10 +660,17 @@ impl<'v> Object<'v> {
             let links = self.view.0.nodes[user.index()].links.iter();
             links
                 .filter(move |link| link.target == Target::Object(self.id))
-                .map(move |link| Use {
-                    object: self.at(user),
-                    field: &link.field,
-                    via: link.via,
+                .map(move |link| {
+                    let held = &self.view.0.held;
+                    let (object, field) = match held.get(&(user, link.field.clone())) {
+                        Some((owner, path)) => (*owner, &**path),
+                        None => (user, &*link.field),
+                    };
+                    Use {
+                        object: self.at(object),
+                        field,
+                        via: link.via,
+                    }
                 })
         })
     }
@@ -605,9 +720,10 @@ impl fmt::Debug for Object<'_> {
 /// One use of an object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Use<'v> {
-    /// What uses it.
+    /// What uses it. For a link in a nested block, the object around it.
     pub object: Object<'v>,
-    /// The field that holds the link.
+    /// The field that holds the link, or its path, such as
+    /// `explicit-proxy.tunnel-name`.
     pub field: &'v str,
     /// How the link was found.
     pub via: Via,
@@ -685,15 +801,15 @@ fn states<'g>(
     let links = graph.node(id).map_or(&[][..], |node| &node.links);
     let links = links
         .iter()
-        .filter(move |link| link.via == Via::Field && &*link.field == field);
+        .filter(move |link| link.via.is_field() && &*link.field == field);
     links.map(move |link| match &link.target {
         Target::Object(id) => Ok(*id),
         Target::Missing { name, kinds } => Err(LinkError {
             object: graph.reference_of(id).expect("the object exists"),
             field: field.into(),
             target: Some(name.clone()),
-            kinds: kinds.clone(),
-            reason: view.reason(kinds),
+            kinds: view.kinds_of(name, kinds),
+            reason: view.reason(&view.kinds_of(name, kinds)),
         }),
     })
 }
@@ -710,6 +826,7 @@ pub(crate) fn not_configured(object: ObjectRef, field: &str) -> LinkError {
 
 type SortKey<'i> = (
     &'i Kind,
+    (bool, Option<u64>),
     &'i Option<Box<str>>,
     &'i Vec<Box<str>>,
     &'i BTreeMap<Box<str>, Vec<Box<str>>>,
@@ -718,7 +835,16 @@ type SortKey<'i> = (
 
 fn sort_key(input: &Input) -> SortKey<'_> {
     let i = input;
-    (&i.kind, &i.name, &i.unread, &i.lists, &i.words)
+    // The names of numbered entries are positions, so 10 comes after 2.
+    let number = i.name.as_deref().and_then(|name| name.parse::<u64>().ok());
+    (
+        &i.kind,
+        (number.is_none(), number),
+        &i.name,
+        &i.unread,
+        &i.lists,
+        &i.words,
+    )
 }
 
 /// Give every object a position, owners before their parts, sorted so that the
@@ -753,10 +879,12 @@ fn flatten(
         }
         let id = NodeId::at(nodes.len());
         let parts = std::mem::take(&mut input.parts);
+        let blocks = std::mem::take(&mut input.blocks);
         nodes.push(Node {
             kind: input.kind.clone(),
             name: input.name.clone().map_or(Name::Nameless, Name::Given),
             parent,
+            block: None,
             values: BTreeMap::new(),
             links: vec![],
             repeated,
@@ -764,7 +892,33 @@ fn flatten(
         });
         read.push(input);
         flatten(parts, schema, Some(id), nodes, read);
+        flatten_blocks(blocks, schema, id, nodes, read);
     }
+}
+
+/// Give every nested block a position, in the order of the source.
+fn flatten_blocks(
+    blocks: BTreeMap<Box<str>, Vec<Input>>,
+    schema: &Schema,
+    parent: NodeId,
+    nodes: &mut Vec<Node>,
+    read: &mut Vec<Input>,
+) {
+    for (field, blocks) in blocks {
+        for block in blocks {
+            let id = nodes.len();
+            flatten(vec![block], schema, Some(parent), nodes, read);
+            nodes[id].block = Some(field.clone());
+        }
+    }
+}
+
+/// Whether the source gave a field as nested blocks.
+fn nodes_of_block(nodes: &[Node], id: NodeId, field: &str) -> bool {
+    nodes[id.index() + 1..]
+        .iter()
+        .take_while(|node| node.parent.is_some_and(|parent| parent >= id))
+        .any(|node| node.parent == Some(id) && node.block.as_deref() == Some(field))
 }
 
 /// The field of text that has no field name.
@@ -813,6 +967,21 @@ impl<'n> Names<'n> {
         }
     }
 
+    fn link(&self, field: &crate::Field, text: &str, within: &str) -> Link {
+        let mut target = self.resolve(text, within, field.form.targets());
+        // An account that is gone has no folder to complete its name.
+        if field.mention
+            && let Target::Missing { name, .. } = &mut target
+        {
+            *name = text.into();
+        }
+        Link {
+            field: field.name.clone(),
+            target,
+            via: field.via(),
+        }
+    }
+
     /// A name from a command in code. A short name is looked up from each
     /// folder that the users of the code are in, as in a search of the code.
     fn resolve_code(&self, code_name: &CodeName, within: &BTreeSet<&str>) -> Target<NodeId> {
@@ -849,14 +1018,22 @@ impl<'n> Names<'n> {
         let empty = KindSchema::new(input.kind.as_str());
         let known = schema.get(&input.kind).unwrap_or(&empty);
         if let (Some(field), Name::Given(text)) = (&known.named_after, &name)
-            && let Some((first, port)) = split_port(text)
             && let Some(form) = known.get(field).map(|field| &field.form)
         {
-            let target = self.resolve(first, within, form.targets());
-            if let Target::Object(object) = target {
-                let port = port.into();
-                name = Name::WithPort { object, port };
-            }
+            // An entry such as a profile of a virtual server has the whole name
+            // of its target. A pool member has the name of its node and a port.
+            let whole = self.resolve(text, within, form.targets());
+            let target = match split_port(text) {
+                Some((first, port)) if matches!(whole, Target::Missing { .. }) => {
+                    let target = self.resolve(first, within, form.targets());
+                    if let Target::Object(object) = target {
+                        let port = port.into();
+                        name = Name::WithPort { object, port };
+                    }
+                    target
+                }
+                _ => whole,
+            };
             links.push(Link {
                 field: field.clone(),
                 target,
@@ -866,8 +1043,24 @@ impl<'n> Names<'n> {
         for field in &known.fields {
             // A source leaves out a default. The schema gives it back.
             let word = input.words.remove(&*field.name);
+            let list = input.lists.remove(&*field.name);
+            // The view has the blocks themselves, so their text is not searched.
+            if field.form.block().is_some() {
+                if nodes_of_block(nodes, id, &field.name) {
+                    input.lists.remove(&*field.rest);
+                } else {
+                    let unread = list.into_iter().flatten().chain(word);
+                    input.unread.extend(unread);
+                }
+                continue;
+            }
+            if let (Form::List(item), Some(words)) = (&field.form, &list) {
+                let words = words.iter().map(|word| item.read(word)).collect();
+                values.insert(field.name.clone(), Value::List(words));
+                continue;
+            }
             let word = word.or_else(|| field.omitted.clone());
-            let mut names: Vec<Box<str>> = input.lists.remove(&*field.name).unwrap_or_default();
+            let mut names: Vec<Box<str>> = list.unwrap_or_default();
             match (&field.form, word) {
                 (Form::Monitors(_), Some(text)) => {
                     let (rule, monitors) = monitors(&text);
@@ -899,11 +1092,7 @@ impl<'n> Names<'n> {
                 (_, None) => {}
             }
             for text in names.iter().filter(|text| !matches!(&***text, "" | "none")) {
-                let link = Link {
-                    field: field.name.clone(),
-                    target: self.resolve(text, within, field.form.targets()),
-                    via: Via::Field,
-                };
+                let link = self.link(field, text, within);
                 if !links.contains(&link) {
                     links.push(link);
                 }

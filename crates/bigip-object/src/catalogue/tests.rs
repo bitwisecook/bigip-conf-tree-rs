@@ -197,9 +197,14 @@ fn the_schema_of_a_kind_comes_from_its_parts() {
         Record::new(Part::Model, "field", "ltm/virtual#generation")
             .with("form", "integer")
             .with("device", "true"),
+        Record::new(Part::Model, "field", "ltm/virtual#new")
+            .with("unproven-write", "true")
+            .with("mention", "true")
+            .with("reviewed", "true"),
         Record::new(Part::Model, "kind", "ltm/rule")
             .with("reviewed", "true")
-            .with("supplied", "true"),
+            .with("supplied", "true")
+            .with("supplied-names", "/Common/_sys_https_redirect"),
         Record::new(Part::Model, "field", "ltm/rule#definition")
             .with("form", "code")
             .with("reviewed", "true"),
@@ -230,11 +235,15 @@ fn the_schema_of_a_kind_comes_from_its_parts() {
         Some(("disabled".into(), "disabled".into()))
     );
     assert!(server.get("address").unwrap().fixed);
+    assert!(server.get("new").unwrap().unproven_write && !enabled.unproven_write);
+    assert!(server.get("new").unwrap().mention && !enabled.mention);
     assert_eq!(
         schema.get(&Kind::new("ltm rule")).unwrap().code.as_deref(),
         Some("apiAnonymous")
     );
     assert_eq!(schema.supplied, [Kind::new("ltm rule")]);
+    let supplied = &schema.supplied_names["/Common/_sys_https_redirect"];
+    assert_eq!(*supplied, [Kind::new("ltm rule")]);
     // A kind that only a capture names is in the schema, for reading.
     assert!(schema.get(&Kind::new("net vlan")).is_some());
     // A captured pair of flags is one field with its opposite word.
@@ -254,4 +263,26 @@ fn the_schema_of_a_kind_comes_from_its_parts() {
         .find(|f| &*f.name == "generation")
         .unwrap();
     assert!(generation.device && !generation.reviewed);
+}
+
+#[test]
+fn a_catalogue_names_the_items_of_a_list_and_a_closed_set_of_words() {
+    let field = |name: &str| Record::new(Part::Model, "field", name);
+    let catalogue = Catalogue::new([
+        Record::new(Part::Model, "kind", "sys/sshd"),
+        field("sys/sshd#allow")
+            .with("form", "list")
+            .with("items", "network"),
+        field("sys/sshd#level")
+            .with("form", "text")
+            .with("closed", "true"),
+        field("sys/sshd#other")
+            .with("form", "list")
+            .with("items", "later"),
+    ]);
+    let schema = catalogue.schema();
+    let known = schema.get(&Kind::new("sys/sshd")).unwrap();
+    assert_eq!(known.get("allow").unwrap().form, Form::List(Item::Network));
+    assert!(known.get("level").unwrap().closed && !known.get("allow").unwrap().closed);
+    assert!(known.get("other").is_none());
 }

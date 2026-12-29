@@ -134,6 +134,8 @@ fn a_captured_field_joins_the_reviewed_field_with_its_rest_name() {
              ["connectionLimit","integer","0","optional","read/write"],
              ["generation","integer","","optional","read"],
              ["profiles (ltm/profile)","array_structure","","optional","read/write"],
+             ["appService","string","","optional","read/write"],
+             ["tmPartition","string","Common","optional","read/write"],
              ["/profiles/context","string","all","optional","read/write"],
              ["metadata","array_structure","","optional","read/write"],
              ["connectionLimit","integer","0","optional","read/write"]]}"#;
@@ -167,6 +169,14 @@ fn a_captured_field_joins_the_reviewed_field_with_its_rest_name() {
         .find(|f| &*f.name == "generation")
         .unwrap();
     assert!(generation.device);
+    for (name, to) in [
+        ("app-service", "sys/application/service"),
+        ("tm-partition", "auth/partition"),
+    ] {
+        let found = server.fields.iter().find(|f| &*f.name == name).unwrap();
+        assert_eq!((&*found.form, &*found.to[0]), ("link", to));
+        assert_eq!(found.default, None);
+    }
     let profiles = server
         .fields
         .iter()
@@ -289,4 +299,118 @@ fn a_private_pack_compiles_only_in_a_private_build() {
         compile_private(&[], &[pack("public")]),
         Err(CompileError::Scope { .. })
     ));
+}
+
+fn table(rows: &str) -> Input {
+    use std::io::Write;
+    let page = "https://clouddocs.f5.com/api/icontrol-rest/APIRef_tm_ltm_profile_x.html";
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    write!(encoder, r#"{{"{page}":[{rows}]}}"#).unwrap();
+    Input {
+        name: "properties.json.gz".into(),
+        form: Form::RestProperties,
+        origin: "a test".into(),
+        scope: "public".into(),
+        bytes: encoder.finish().unwrap(),
+    }
+}
+
+const BLOCKS: &str = r#"["/limits","array_structure","","optional","read/write"],
+    ["/limits/max-size","integer","64","optional","read/write"],
+    ["/limits/log","array_structure","","optional","read/write"],
+    ["/limits/log/level","string","","optional","read"],
+    ["/limits/max-size","integer","128","optional","read/write"]"#;
+
+fn with_records(records: &str) -> Result<Catalogue, CompileError> {
+    let source = "[source]\nname = \"p\"\norigin = \"a test\"\nscope = \"public\"\n";
+    let pack = Input {
+        name: "p.toml".into(),
+        form: Form::Pack,
+        origin: "a test".into(),
+        scope: "public".into(),
+        bytes: format!("{source}{records}").into_bytes(),
+    };
+    compile(&[table(BLOCKS), pack])
+}
+
+#[test]
+fn a_row_below_a_block_is_a_member_with_its_path() {
+    let catalogue = with_records("").unwrap();
+    let fact = |id: &str, name: &str| {
+        let id = format!("ltm/profile/x#{id}");
+        let mut members = catalogue.records_of(Part::Model, "member");
+        let record = members.find(|record| *record.id == *id).unwrap();
+        record.get(name).map(ToOwned::to_owned)
+    };
+    assert_eq!(fact("limits", "form").as_deref(), Some("structure"));
+    assert_eq!(fact("limits/log", "form").as_deref(), Some("structure"));
+    assert_eq!(fact("limits/log/level", "device").as_deref(), Some("true"));
+    // The first of two rows with one name counts.
+    assert_eq!(fact("limits/max-size", "default").as_deref(), Some("64"));
+    assert_eq!(catalogue.kind("ltm/profile/x").unwrap().fields.len(), 0);
+}
+
+#[test]
+fn a_block_is_a_kind_of_its_own_in_the_schema() {
+    let key = "[[record]]\npart = \"model\"\nrecord = \"member\"\nid = \"ltm/profile/x#limits/log\"\n\
+               facts = { form = \"blocks\", key = \"level\", ordered = true }\n";
+    let catalogue = with_records(key).unwrap();
+    let ids: Vec<_> = catalogue
+        .blocks()
+        .into_iter()
+        .map(|b| (b.id, b.part_of.unwrap()))
+        .collect();
+    let id = "ltm/profile/x/limits";
+    assert_eq!(
+        ids,
+        [
+            (id.into(), "ltm/profile/x".into()),
+            ("ltm/profile/x/limits/log".into(), id.into())
+        ]
+    );
+    let schema = catalogue.schema();
+    let form = |kind: &str, field: &str| {
+        let kind = schema.get(&bigip_object::Kind::new(kind)).unwrap();
+        let field = kind.get(field).unwrap();
+        (field.form.clone(), field.rest.to_string())
+    };
+    assert_eq!(
+        form("ltm/profile/x", "limits").0,
+        bigip_object::Form::Block(id.into())
+    );
+    assert_eq!(
+        form(id, "log").0,
+        bigip_object::Form::Blocks("ltm/profile/x/limits/log".into())
+    );
+    assert_eq!(
+        form(id, "max-size"),
+        (bigip_object::Form::Integer, "maxSize".into())
+    );
+    let log = schema.get(&"ltm/profile/x/limits/log".into()).unwrap();
+    assert_eq!((log.key.as_deref(), log.ordered), (Some("level"), true));
+}
+
+#[test]
+fn a_member_does_not_agree_with_a_field_of_the_same_path() {
+    let record = |id: &str, form: &str| {
+        format!(
+            "[[record]]\npart = \"model\"\nrecord = \"member\"\nid = \"ltm/profile/x#{id}\"\n\
+             facts = {{ form = \"{form}\" }}\n"
+        )
+    };
+    let refused = |records: &str| match with_records(records) {
+        Err(CompileError::Member { id, .. }) => id,
+        other => panic!("{other:?}"),
+    };
+    with_records(&record("limits", "blocks")).unwrap();
+    assert_eq!(
+        refused(&record("limits/log", "list")),
+        "ltm/profile/x#limits/log/level"
+    );
+    let own = "[[kind]]\nid = \"ltm/profile/x/limits\"\n[[kind.field]]\nform = \"text\"\nname = ";
+    with_records(&format!("{own}\"max-size\"\n")).unwrap();
+    assert_eq!(
+        refused(&format!("{own}\"other\"\n")),
+        "ltm/profile/x#limits"
+    );
 }

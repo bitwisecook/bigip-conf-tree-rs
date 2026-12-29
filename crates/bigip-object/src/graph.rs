@@ -72,6 +72,9 @@ pub enum Target<T> {
 pub enum Via {
     /// A field that the schema says is a link.
     Field,
+    /// A field that only tells which object it was, such as the account that made
+    /// a file. The target can go away, and the field keeps its name.
+    Mention,
     /// The name appears in code, or in a field the schema does not describe. It
     /// may be a coincidence. The field of the link is the native name of the
     /// field, `code` for code, or `other` for text that has no field name.
@@ -79,6 +82,14 @@ pub enum Via {
     /// A command in code names it, as the iRules analyser found it. The field
     /// of the link is the command, such as `pool` or `class`.
     Code,
+}
+
+impl Via {
+    /// Whether a field of the schema gives the link, not a text or code.
+    #[must_use]
+    pub fn is_field(self) -> bool {
+        matches!(self, Self::Field | Self::Mention)
+    }
 }
 
 /// One use of one object by another.
@@ -112,6 +123,9 @@ pub struct Node {
     pub name: Name,
     /// The object it is part of.
     pub parent: Option<NodeId>,
+    /// For a nested block, the field of the parent that holds it. A block is
+    /// not an object of its own.
+    pub block: Option<Box<str>>,
     /// Fields that are not links.
     pub values: BTreeMap<Arc<str>, Value>,
     /// What it uses.
@@ -140,6 +154,23 @@ pub trait Graph {
                 Some(Cow::Owned(with_port(&self.name_of(*object)?, port)))
             }
         }
+    }
+
+    /// The object that has the field, and the path of the field in it. For a
+    /// field of a nested block, that is the object around the block and a path
+    /// such as `explicit-proxy.tunnel-name`.
+    fn holder(&self, id: NodeId, field: &str) -> (NodeId, String) {
+        let (mut id, mut path) = (id, field.to_owned());
+        while let Some(node) = self.node(id)
+            && let (Some(block), Some(parent)) = (&node.block, node.parent)
+        {
+            path = match self.name_of(id) {
+                Some(name) => format!("{block}.{name}.{path}"),
+                None => format!("{block}.{path}"),
+            };
+            id = parent;
+        }
+        (id, path)
     }
 
     /// Kind, name and parent at a position.

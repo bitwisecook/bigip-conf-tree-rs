@@ -21,10 +21,13 @@ pub struct Input {
     pub name: Option<Box<str>>,
     /// Fields with one value.
     pub words: BTreeMap<Box<str>, Box<str>>,
-    /// Fields that hold a list of names.
+    /// Fields that hold a list of names or of words.
     pub lists: BTreeMap<Box<str>, Vec<Box<str>>>,
     /// Objects that are part of this one.
     pub parts: Vec<Input>,
+    /// The nested blocks of each field, in the order of the source. The name of
+    /// a block in a list is its key or its position.
+    pub blocks: BTreeMap<Box<str>, Vec<Input>>,
     /// How many times the source stated each collection of parts, such as the
     /// members of a pool. An absent name means that the source left the
     /// collection out. More than one statement is ambiguous.
@@ -42,6 +45,9 @@ pub struct Input {
     /// The fields that the source does not give, such as a field that the
     /// device sets, in a saved configuration. Their state is unread.
     pub not_given: BTreeSet<Box<str>>,
+    /// The fields that the source has but could not read, with the reason, such
+    /// as the public key of a key that has a passphrase.
+    pub failed: BTreeMap<Box<str>, Box<str>>,
 }
 
 /// A name that a command in code gives.
@@ -76,12 +82,14 @@ impl Input {
             words: BTreeMap::new(),
             lists: BTreeMap::new(),
             parts: vec![],
+            blocks: BTreeMap::new(),
             collections: BTreeMap::new(),
             code: None,
             unread: vec![],
             code_names: None,
             span: None,
             not_given: BTreeSet::new(),
+            failed: BTreeMap::new(),
         }
     }
 
@@ -92,7 +100,7 @@ impl Input {
         self
     }
 
-    /// Set a field that holds a list of names.
+    /// Set a field that holds a list of names or of words.
     #[must_use]
     pub fn list<'a>(mut self, field: &str, names: impl IntoIterator<Item = &'a str>) -> Self {
         let names = names.into_iter().map(Into::into).collect();

@@ -58,48 +58,54 @@ impl BlockSpan {
 /// Top-level source extents. An unfinished stanza retains its complete UTF-8
 /// body to EOF and may be displayed while the user is typing.
 pub fn block_spans(source: &str) -> impl Iterator<Item = BlockSpan> + '_ {
-    let mut tokens = shell_tokens(source);
+    let mut pos = 0;
     std::iter::from_fn(move || {
+        let start = pos;
         let mut header = None;
-        let open = loop {
-            let token = tokens.next()?;
-            let offset = token.range.start;
+        let open = shell_tokens(&source[start..]).find_map(|token| {
             match token.kind {
-                ShellTokenKind::Open => break offset,
+                ShellTokenKind::Open => return Some(start + token.range.start),
                 ShellTokenKind::Newline => header = None,
                 _ => {
-                    header.get_or_insert(offset);
+                    header.get_or_insert(start + token.range.start);
                 }
             }
-        };
-        let mut depth = 1;
-        let close = tokens.find_map(|token| {
-            let offset = token.range.start;
-            match token.kind {
-                ShellTokenKind::Open => depth += 1,
-                ShellTokenKind::Close => depth -= 1,
-                _ => {}
-            }
-            (depth == 0).then_some(offset)
+            None
         });
+        let Some(open) = open else {
+            pos = source.len();
+            return None;
+        };
+        let header = header.unwrap_or(open)..open;
+        let (end, closed) = end_of_stanza(source, open + 1, source[header.clone()].trim());
+        pos = end;
         Some(BlockSpan {
-            header: header.unwrap_or(open)..open,
-            body: open + 1..close.unwrap_or(source.len()),
-            closed: close.is_some(),
+            header,
+            body: open + 1..end - usize::from(closed),
+            closed,
         })
     })
 }
 
 /// Matched opening and closing offsets at every nesting depth, in closing order.
+/// Each stanza is read alone, so a quotation mark without a pair in one does not
+/// hide the regions of the next.
 pub fn brace_regions(source: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
-    let mut stack = Vec::new();
-    shell_tokens(source).filter_map(move |token| match token.kind {
-        ShellTokenKind::Open => {
-            stack.push(token.range.start);
-            None
-        }
-        ShellTokenKind::Close => stack.pop().map(|open| (open, token.range.start)),
-        _ => None,
+    block_spans(source).flat_map(move |span| {
+        let body = span.body.clone();
+        let mut stack = Vec::new();
+        let inner = shell_tokens(&source[body.clone()]).filter_map(move |token| {
+            let at = body.start + token.range.start;
+            match token.kind {
+                ShellTokenKind::Open => {
+                    stack.push(at);
+                    None
+                }
+                ShellTokenKind::Close => stack.pop().map(|open| (open, at)),
+                _ => None,
+            }
+        });
+        inner.chain(span.closed.then_some((span.header.end, span.body.end)))
     })
 }
 
@@ -108,6 +114,182 @@ pub fn brace_regions(source: &str) -> impl Iterator<Item = (usize, usize)> + '_ 
 pub fn extract_blocks(source: &str) -> Vec<Block> {
     scan_blocks(source, |_| {}).0
 }
+
+/// Whether a header is that of a database variable. BIG-IP 21.1.0.4 writes the
+/// value of one between quotation marks as it is, also if it has a quotation
+/// mark, as in `value "CP="{}""`. So the value ends at the last quotation mark
+/// of the line.
+#[must_use]
+pub fn is_variable(header: &str) -> bool {
+    header.starts_with("sys db ")
+}
+
+/// The last quotation mark after `start` on the same line.
+fn last_quote(bytes: &[u8], start: usize) -> Option<usize> {
+    let line = bytes[start..].split(|byte| *byte == b'\n').next()?;
+    let last = line.iter().rposition(|byte| *byte == b'"')?;
+    (last > 0).then_some(start + last)
+}
+
+/// The kinds with code in which BIG-IP counts braces as Tcl does in a braced word:
+/// only a backslash takes a brace out of the count. It refuses a rule with a brace
+/// alone.
+const RULES: [&str; 2] = ["ltm rule ", "gtm rule "];
+
+/// The other kinds that hold code or a template. It can have a quotation mark or a
+/// brace alone, for example in a comment.
+const CODE: [&str; 3] = [
+    "cli script ",
+    "sys icall script ",
+    "sys application template ",
+];
+
+/// The place after the brace that ends a stanza, and whether there is one.
+///
+/// BIG-IP pairs and escapes the marks in all kinds but [`RULES`] and [`CODE`], so
+/// their end is the one with quotation marks. Text can look like a stanza in their
+/// values.
+fn end_of_stanza(source: &str, body_start: usize, header: &str) -> (usize, bool) {
+    if is_variable(header)
+        && let Some(end) = end_of_variable(source.as_bytes(), body_start)
+    {
+        return (end, true);
+    }
+    let bytes = source.as_bytes();
+    let quoted = matching_brace(bytes, body_start, true);
+    let plain = matching_brace(bytes, body_start, false);
+    let is_sure = |end: usize| {
+        let rest = &source[end..];
+        quoted == plain || is_new_line(rest) || is_boundary(rest)
+    };
+    let is_one_of = |kinds: &[&str]| kinds.iter().any(|kind| header.starts_with(kind));
+    if let Some(end) = plain.filter(|_| is_one_of(&RULES)) {
+        return (end, true);
+    }
+    let is_code = is_one_of(&CODE);
+    let end = quoted
+        .filter(|end| !is_code && is_sure(*end))
+        .or_else(|| end_of_code(source, body_start, plain, quoted));
+    end.map_or((source.len(), false), |end| (end, true))
+}
+
+/// The end of a stanza if its quotation marks and braces do not prove it. What
+/// follows the end must be a stanza or the end of the text, and a brace that has
+/// its own line before the header of a stanza is always an end.
+fn end_of_code(
+    source: &str,
+    body_start: usize,
+    plain: Option<usize>,
+    quoted: Option<usize>,
+) -> Option<usize> {
+    // The next stanza can have a module that is not known here.
+    let other = quoted.filter(|end| quoted == plain && is_new_line(&source[*end..]));
+    let ends = [plain, quoted, next_boundary(source, body_start)];
+    let ends = ends.into_iter().flatten();
+    let good = ends.filter(|end| is_boundary(&source[*end..]));
+    good.chain(other).min().or(quoted).or(plain)
+}
+
+/// As [`matching_brace`] with quotation marks, for a database variable: see
+/// [`is_variable`].
+fn end_of_variable(bytes: &[u8], mut pos: usize) -> Option<usize> {
+    let mut depth = 1;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'"' => pos = last_quote(bytes, pos).unwrap_or(pos),
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(pos + 1);
+                }
+            }
+            _ => {}
+        }
+        pos += 1;
+    }
+    None
+}
+
+/// The place after the brace that closes the open one before `pos`. With
+/// `quotes`, a brace between quotation marks does not count.
+fn matching_brace(bytes: &[u8], mut pos: usize, quotes: bool) -> Option<usize> {
+    let mut depth = 1;
+    let mut in_quotes = false;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'\\' => pos += 1,
+            b'"' if quotes => in_quotes = !in_quotes,
+            b'{' if !in_quotes => depth += 1,
+            b'}' if !in_quotes => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(pos + 1);
+                }
+            }
+            _ => {}
+        }
+        pos += 1;
+    }
+    None
+}
+
+/// The first line that has only a brace and a boundary after it.
+fn next_boundary(source: &str, start: usize) -> Option<usize> {
+    let ends = source[start..].match_indices("\n}");
+    let mut ends = ends.map(|(at, brace)| start + at + brace.len());
+    ends.find(|end| is_boundary(&source[*end..]))
+}
+
+/// Whether this text, after its comments, is a stanza or empty.
+fn is_boundary(rest: &str) -> bool {
+    let (end, next) = rest.split_once('\n').unwrap_or((rest, ""));
+    let mut lines = next.lines().filter(|line| {
+        let line = line.trim_start();
+        !line.is_empty() && !line.starts_with('#')
+    });
+    end.trim().is_empty() && lines.next().is_none_or(is_header) || is_header(end.trim_start())
+}
+
+fn is_header(line: &str) -> bool {
+    let module = line.split(' ').next().unwrap_or_default();
+    MODULES.contains(&module) && line.contains('{')
+}
+
+/// Whether this text goes on with a line that is not a part of a stanza or code.
+fn is_new_line(rest: &str) -> bool {
+    let (end, next) = rest.split_once('\n').unwrap_or((rest, ""));
+    let next = next
+        .lines()
+        .find(|line| !line.trim().is_empty() && !line.starts_with('#'));
+    let is_code = |line: &str| {
+        line.starts_with([' ', '\t', '}']) || line.starts_with("when ") || line.starts_with("proc ")
+    };
+    end.trim().is_empty() && !next.is_some_and(is_code)
+}
+
+/// The first word of each stanza of tmsh.
+const MODULES: [&str; 19] = [
+    "analytics",
+    "api-protection",
+    "apm",
+    "asm",
+    "auth",
+    "cli",
+    "cm",
+    "gtm",
+    "ilx",
+    "ltm",
+    "net",
+    "pem",
+    "saas",
+    "security",
+    "sys",
+    "util",
+    "vcmp",
+    "wam",
+    "wom",
+];
 
 /// Scan source blocks, visit the comments between stanzas, and report whether
 /// all top-level text could be parsed.
@@ -143,14 +325,14 @@ pub fn scan_blocks<'a>(source: &'a str, mut comment: impl FnMut(&'a str)) -> (Ve
 }
 
 /// Scan a property value starting at `pos` (guaranteed not to be a newline).
-/// Returns `(val_start, val_end, new_pos)`.
+/// Returns `(val_start, val_end)`.
 ///
 /// Three value shapes: a braced `{…}` block (quote- and escape-aware), a
 /// double-quoted string — which may contain an embedded literal newline, so it
 /// scans to the matching close quote rather than end-of-line —
 /// and a bareword value to end-of-line. `val_end` is clamped to `length` so an
 /// unterminated quote can't overshoot the slice.
-fn scan_property_value(bytes: &[u8], length: usize, mut pos: usize) -> (usize, usize, usize) {
+fn scan_property_value(bytes: &[u8], length: usize, mut pos: usize) -> (usize, usize) {
     let val_start = pos;
     if bytes[pos] == b'{' {
         pos += 1;
@@ -190,7 +372,7 @@ fn scan_property_value(bytes: &[u8], length: usize, mut pos: usize) -> (usize, u
             pos += 1;
         }
     }
-    (val_start, pos.min(length), pos)
+    (val_start, pos.min(length))
 }
 
 fn pool_monitor_value_end(value: &str) -> usize {
@@ -210,17 +392,82 @@ fn pool_monitor_value_end(value: &str) -> usize {
 /// each value's span relative to the body.
 #[must_use]
 pub fn parse_properties_with_spans(body: &str) -> Vec<(String, Property)> {
-    last_wins(property_occurrences(body, false))
+    last_wins(parse_property_occurrences(body))
 }
 
 pub(super) fn parse_pool_properties_with_spans(body: &str) -> Vec<(String, Property)> {
-    last_wins(property_occurrences(body, true))
+    last_wins(scan_properties(body, true, |_, end| end))
 }
 
 /// Parse every top-level property in source order, keeping repeated keys.
 #[must_use]
 pub fn parse_property_occurrences(body: &str) -> Vec<Property> {
-    property_occurrences(body, false)
+    scan_properties(body, false, |_, end| end)
+}
+
+/// The properties of a body, as [`parse_property_occurrences`] gives them, and
+/// the first place where text follows the quotation mark that ends a value. The
+/// value before that place is only a part, so do not use the object.
+///
+/// `header` is the header of the stanza: see [`is_variable`].
+#[must_use]
+pub fn parse_properties_of(header: &str, body: &str) -> (Vec<Property>, Option<usize>) {
+    let variable = is_variable(header);
+    let bytes = body.as_bytes();
+    // Only a body with a line for each property says that a value ends a line.
+    let lines = body.trim_start_matches([' ', '\t', '\r']).starts_with('\n');
+    let mut after = None;
+    let properties = scan_properties(body, false, |start, end| {
+        if bytes[start] != b'"' {
+            return end;
+        }
+        if variable && let Some(last) = last_quote(bytes, start) {
+            return last + 1;
+        }
+        let rest = &bytes[end..];
+        let next = rest.iter().position(|byte| !matches!(byte, b' ' | b'\t'));
+        let text = next
+            .is_some_and(|gap| !matches!(rest[gap], b'\n' | b'\r' | b'}') && (gap == 0 || lines));
+        if text && after.is_none() {
+            after = Some(end);
+        }
+        end
+    });
+    (properties, after)
+}
+
+/// The first place in a list in braces where text directly follows the
+/// quotation mark that ends a word.
+#[must_use]
+pub fn text_after_quote(list: &str) -> Option<usize> {
+    let bytes = list.as_bytes();
+    let mut pos = 0;
+    let mut between = true;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'"' if between => {
+                pos += 1;
+                while pos < bytes.len() && bytes[pos] != b'"' {
+                    pos += if bytes[pos] == b'\\' { 2 } else { 1 };
+                }
+                pos += 1;
+                if let Some(next) = bytes.get(pos)
+                    && !matches!(next, b' ' | b'\t' | b'\r' | b'\n' | b'{' | b'}')
+                {
+                    return Some(pos);
+                }
+                between = false;
+                continue;
+            }
+            b'\\' => {
+                pos += 1;
+                between = false;
+            }
+            byte => between = matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b'{' | b'}'),
+        }
+        pos += 1;
+    }
+    None
 }
 
 /// Keep the last value of each key at the key's first position.
@@ -232,7 +479,13 @@ fn last_wins(occurrences: Vec<Property>) -> Vec<(String, Property)> {
     props
 }
 
-fn property_occurrences(body: &str, ltm_pool: bool) -> Vec<Property> {
+/// The properties of a body. `end_of` gets the start and the end of each value,
+/// and gives the end to use.
+fn scan_properties(
+    body: &str,
+    ltm_pool: bool,
+    mut end_of: impl FnMut(usize, usize) -> usize,
+) -> Vec<Property> {
     let bytes = body.as_bytes();
     let length = bytes.len();
     let mut props = Vec::new();
@@ -278,13 +531,13 @@ fn property_occurrences(body: &str, ltm_pool: bool) -> Vec<Property> {
             continue;
         }
 
-        let (val_start, val_end, new_pos) = if ltm_pool && key == "monitor" {
-            let end = pos + pool_monitor_value_end(&body[pos..]);
-            (pos, end, end)
+        let (val_start, val_end) = if ltm_pool && key == "monitor" {
+            (pos, pos + pool_monitor_value_end(&body[pos..]))
         } else {
             scan_property_value(bytes, length, pos)
         };
-        pos = new_pos;
+        let val_end = end_of(val_start, val_end);
+        pos = val_end;
         props.push(Property {
             key,
             value: body[val_start..val_end].trim().to_owned(),
@@ -740,6 +993,76 @@ mod tests {
             props
                 .iter()
                 .any(|(k, p)| k == "monitor" && p.value == "/Common/http")
+        );
+    }
+
+    #[test]
+    fn a_text_that_looks_like_a_stanza_stays_text() {
+        let monitor = "ltm monitor https /A/m {\n    description \"a\n}\nltm pool /A/x { }\n\"\n    password b\n}\n";
+        let source = format!("{monitor}ltm pool /A/p {{ }}\n");
+        let blocks = extract_blocks(&source);
+        let headers: Vec<_> = blocks.iter().map(|block| block.header.as_str()).collect();
+        assert_eq!(headers, ["ltm monitor https /A/m", "ltm pool /A/p"]);
+        assert!(blocks[0].body.contains("password b"));
+    }
+
+    #[test]
+    fn a_mark_alone_does_not_take_in_the_next_stanzas() {
+        for code in [
+            "    # the 6\" pipe\n    when RULE_INIT { set a 1 }",
+            "    when RULE_INIT {\n        # a \" here\n    }",
+            "    # open {\n    # close }\n    # \" \\{",
+        ] {
+            check_code("ltm rule", code);
+            check_code("cli script", code);
+        }
+        for code in [
+            "    when RULE_INIT {\n        # a { here\n    }",
+            "    when RULE_INIT {\n        # it's a } here\n    }",
+            "when A {\n    # a } here\n}\n# next\nwhen B {\n    # a \" here\n}",
+            "when A {\n    # a {\n}\n\nwhen B {\n    set a 1\n}",
+        ] {
+            check_code("cli script", code);
+        }
+    }
+
+    fn check_code(kind: &str, code: &str) {
+        let pool = "ltm pool /A/p {\n    description \"a } b\"\n}\n";
+        let rule = format!("{kind} /A/r {{\n{code}\n}}\n");
+        for text in [
+            rule.clone(),
+            format!("{rule}{pool}"),
+            format!("{rule}{pool}{rule}{pool}"),
+        ] {
+            let (blocks, complete) = scan_blocks(&text, |_| {});
+            assert!(complete, "{text}");
+            let headers: Vec<_> = blocks.iter().map(|one| one.header.as_str()).collect();
+            let expected = text.lines().filter(|line| line.contains(" /A/"));
+            let expected: Vec<_> = expected.map(|line| line.trim_end_matches(" {")).collect();
+            assert_eq!(headers, expected, "{text}");
+            for block in &blocks {
+                assert!(text[..block.end_offset].ends_with('}'), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stanza_without_an_end_stops_at_the_end_of_the_text() {
+        let text = "ltm rule /A/r {\n    # a \" here\n";
+        let (blocks, complete) = scan_blocks(text, |_| {});
+        assert!(!complete);
+        assert_eq!(blocks[0].end_offset, text.len());
+    }
+
+    #[test]
+    fn a_mark_alone_leaves_the_regions_of_the_next_stanzas() {
+        let text = "ltm rule /A/r {\n# a \" here\n}\nltm pool /A/p {\n    members { }\n}\n";
+        let regions: Vec<_> = brace_regions(text)
+            .map(|(open, close)| &text[open..=close])
+            .collect();
+        assert_eq!(
+            regions,
+            ["{\n# a \" here\n}", "{ }", "{\n    members { }\n}"]
         );
     }
 }

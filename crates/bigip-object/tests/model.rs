@@ -4,8 +4,8 @@
 //! Views and drafts of a small invented configuration.
 
 use bigip_object::{
-    BuildError, Coverage, Draft, EditError, Endpoint, Field, Form, Handle, Input, Kind, KindSchema,
-    Object, ObjectRef, Reason, Refusal, Schema, Value, Via, View,
+    BuildError, Coverage, Draft, EditError, Endpoint, Field, Form, Handle, Input, Item, Kind,
+    KindSchema, Object, ObjectRef, ProbeTarget, Reason, Refusal, Schema, Value, Via, View,
     graph::{Graph, NodeId},
 };
 
@@ -416,6 +416,35 @@ fn a_default_that_is_not_stated_still_counts() {
     assert!(conflicts(Some("0.0.0.0/0"), Some(false)));
     assert!(!conflicts(Some("10.0.0.0%5/8"), None));
     assert!(!conflicts(None, Some(true)));
+}
+
+/// The name of the account that made a file is a link, and the account can go.
+#[test]
+fn a_mention_is_followed_and_holds_nothing() {
+    let user = Field::new("created-by", Form::link("auth user")).mention();
+    let schema = Schema::new([
+        KindSchema::new("sys file ifile").field(user),
+        KindSchema::new("auth user"),
+    ]);
+    let file = |name: &str, user: &str| Input::new("sys file ifile", name).word("created-by", user);
+    let inputs = vec![
+        file("/A/one", "ana"),
+        file("/A/two", "gone"),
+        Input::new("auth user", "ana"),
+    ];
+    let view = View::build("lab", &schema, Coverage::Everything, inputs).unwrap();
+    let ana = get(&view, "auth user", "ana");
+    let one = get(&view, "sys file ifile", "/A/one");
+    assert_eq!(one.links_at("created-by")[0].via, Via::Mention);
+    assert_eq!(one.follow("created-by"), [Ok(ana)]);
+    assert_eq!(ana.used_by_field("created-by").count(), 1);
+    let two = get(&view, "sys file ifile", "/A/two");
+    let error = two.follow("created-by")[0].clone().unwrap_err();
+    assert_eq!(error.target.as_deref(), Some("gone"));
+    assert_eq!(two.field("created-by").value(), Some(&"gone".into()));
+    let mut draft = view.draft();
+    draft.delete(ana).unwrap();
+    assert_eq!(draft.check(), Ok(()));
 }
 
 #[test]
@@ -861,6 +890,41 @@ fn a_view_keeps_the_facts_of_its_load() {
 }
 
 #[test]
+fn settings_without_a_name_have_the_facts_of_their_load() {
+    use bigip_object::{Observation, Provenance};
+    let kind = "sys dns";
+    let schema = Schema::new([KindSchema::new(kind)]);
+    let provenance = Provenance {
+        source: "rest".into(),
+        revision: None,
+        complete: true,
+    };
+    // A load gives them an empty name, and an object has no name.
+    let key = ObjectRef::new(kind, "");
+    let observed = Observation::present("lab", key.clone(), provenance);
+    let view = View::build(
+        "lab",
+        &schema,
+        Coverage::Everything,
+        vec![Input::new(kind, "")],
+    )
+    .unwrap()
+    .observed([observed.clone()]);
+    let object = view.objects().next().unwrap();
+    assert_eq!(object.name(), None);
+    assert_eq!(object.observation(), Some(&observed));
+    assert_eq!(view.get(&key), Some(object));
+    assert_eq!(view.get(object.reference()), Some(object));
+    assert!(view.get(&ObjectRef::new("sys ntp", "")).is_none());
+
+    // The two are one key, also in a set.
+    let nameless = object.reference();
+    assert_eq!(*nameless, key);
+    assert!(view.observations().contains_key(nameless));
+    assert!(std::collections::HashSet::from([key]).contains(nameless));
+}
+
+#[test]
 fn a_destination_links_to_its_virtual_address() {
     let address = "ltm virtual-address";
     let schema = Schema::new([
@@ -888,4 +952,318 @@ fn a_destination_links_to_its_virtual_address() {
     // The device makes an address that is not there. The link still names it.
     let missing = get("/A/v4").link("destination").unwrap_err();
     assert_eq!(missing.target.as_deref(), Some("/B/10.0.0.1"));
+}
+
+#[test]
+fn a_view_keeps_the_time_of_its_oldest_answer() {
+    let schema = Schema::default();
+    let view = View::build(
+        "east",
+        &schema,
+        Coverage::Kinds(std::collections::BTreeSet::new()),
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(view.read_at(), None);
+    let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5);
+    let timed = view.clone().with_read_at(time).observed([]);
+    assert_eq!(timed.read_at(), Some(time));
+    assert_eq!(view.read_at(), None, "a clone does not change");
+}
+
+#[test]
+fn an_entry_with_the_whole_name_of_its_target_links_to_it() {
+    let mut entry = KindSchema::new("ltm virtual profiles")
+        .field(Field::new("profile", Form::link("ltm profile *")));
+    entry.named_after = Some("profile".into());
+    let schema = Schema::new([entry]);
+    let server = Input::new("ltm virtual", "/A/checkout")
+        .part(Input::new("ltm virtual profiles", "/A/tls"))
+        .part(Input::new("ltm virtual profiles", "/A/odd:1"))
+        .part(Input::new("ltm virtual profiles", "/A/gone"));
+    let view = View::build(
+        "east",
+        &schema,
+        Coverage::Kinds([Kind::new("ltm profile *")].into()),
+        vec![
+            server,
+            Input::new("ltm profile client-ssl", "/A/tls"),
+            Input::new("ltm profile http", "/A/odd:1"),
+            // A monitor can have the name of a profile.
+            Input::new("ltm monitor http", "/A/gone"),
+        ],
+    )
+    .unwrap();
+    let server = view
+        .get(&ObjectRef::new("ltm virtual", "/A/checkout"))
+        .unwrap();
+    let mut found: Vec<_> = server
+        .parts()
+        .map(|entry| match entry.link("profile") {
+            Ok(profile) => profile.to_string(),
+            Err(error) => error.reason.to_string(),
+        })
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "ltm profile client-ssl /A/tls",
+            "ltm profile http /A/odd:1",
+            "not found"
+        ]
+    );
+}
+
+#[test]
+fn a_supplied_object_that_was_not_read_has_only_its_own_kind() {
+    let virtuals = KindSchema::new("ltm virtual").field(Field::new(
+        "profile",
+        Form::Links(vec![Kind::new("ltm profile *")]),
+    ));
+    let mut schema = Schema::new([virtuals]);
+    schema.supplied = vec![Kind::new("ltm profile *")];
+    let kinds = vec![Kind::new("ltm profile tcp"), Kind::new("ltm monitor tcp")];
+    schema.supplied_names.insert("/Common/tcp".into(), kinds);
+    let mut server = Input::new("ltm virtual", "/A/checkout");
+    let names = ["/Common/tcp".into(), "/A/gone".into()];
+    server.lists.insert("profile".into(), names.into());
+    let view = View::build("east", &schema, Coverage::Everything, vec![server]).unwrap();
+    let server = ObjectRef::new("ltm virtual", "/A/checkout");
+    let links = view.get(&server).unwrap().link_states("profile");
+    let kinds: Vec<_> = links.map(|link| link.unwrap_err().kinds).collect();
+    assert_eq!(
+        kinds,
+        [[Kind::new("ltm profile tcp")], [Kind::new("ltm profile *")]]
+    );
+}
+
+#[test]
+fn a_list_of_words_is_not_text_and_links_nothing() {
+    let modes = Field::new("modes", Form::List(Item::Text)).omitted("alpn npn");
+    let schema = Schema::new([
+        KindSchema::new("ltm profile http2").field(modes),
+        KindSchema::new("ltm pool"),
+    ]);
+    let profile = |name: &str| Input::new("ltm profile http2", name);
+    let inputs = vec![
+        profile("/A/default"),
+        profile("/A/none").list("modes", []),
+        profile("/A/one").list("modes", ["/A/web"]),
+        Input::new("ltm pool", "/A/web"),
+    ];
+    let view = View::build("east", &schema, Coverage::Everything, inputs).unwrap();
+    let words = |words: &[&str]| Value::List(words.iter().map(|word| (*word).into()).collect());
+    let key = |name: &str| ObjectRef::new("ltm profile http2", name);
+    for (name, expected) in [
+        ("/A/default", words(&["alpn", "npn"])),
+        ("/A/none", words(&[])),
+        ("/A/one", words(&["/A/web"])),
+    ] {
+        let object = view.get(&key(name)).unwrap();
+        assert_eq!(object.value("modes"), Some(&expected), "{name}");
+        assert_eq!(object.links().len(), 0, "{name}");
+    }
+
+    let mut draft = view.draft();
+    let one = view.get(&key("/A/one")).unwrap();
+    draft.set(one, "modes", words(&["npn", "alpn"])).unwrap();
+    assert!(draft.set(one, "modes", "npn").is_err());
+    assert!(
+        draft
+            .set(one, "modes", Value::List(vec![1.into()]))
+            .is_err()
+    );
+    let nested = Value::List(vec![words(&["npn"])]);
+    assert!(draft.set(one, "modes", nested).is_err());
+}
+
+#[test]
+fn a_list_reads_each_word_as_its_item() {
+    let list = |item: Item, text: &str| Form::List(item).read(text);
+    let address = |text: &str| Value::Address(text.parse().unwrap());
+    assert_eq!(
+        list(Item::Address, "{ 192.0.2.1%2 ALL }"),
+        Value::List(vec![address("192.0.2.1%2"), "ALL".into()])
+    );
+    assert_eq!(
+        list(Item::Integer, "{ 7 any }"),
+        Value::List(vec![7.into(), "any".into()])
+    );
+    assert_eq!(
+        list(Item::Network, "192.0.2.0/24"),
+        Value::List(vec!["192.0.2.0/24".into()])
+    );
+    let addresses = Form::List(Item::Address);
+    assert!(addresses.accepts(&Value::List(vec![address("192.0.2.1"), "ALL".into()])));
+    assert!(!addresses.accepts(&Value::List(vec![7.into()])));
+}
+
+#[test]
+fn a_draft_takes_the_words_of_a_field_beside_its_form() {
+    let kind = KindSchema::new("ltm virtual")
+        .field(Field::new("mask", Form::Address).keywords(&["none"]))
+        .field(Field::new("mirror", Form::Flag).keywords(&["auto"]))
+        .field(Field::new("timeout", Form::Integer).keywords(&["immediate", "indefinite"]))
+        .field(Field::new("pool", Form::link("ltm pool")).keywords(&["none"]))
+        .field(Field::new("modes", Form::List(Item::Text)).keywords(&["alpn"]));
+    let schema = Schema::new([kind, KindSchema::new("ltm pool")]);
+    let inputs = vec![
+        Input::new("ltm virtual", "/A/one").word("pool", "/A/web"),
+        Input::new("ltm pool", "/A/web"),
+    ];
+    let view = View::build("east", &schema, Coverage::Everything, inputs).unwrap();
+    let one = view.get(&ObjectRef::new("ltm virtual", "/A/one")).unwrap();
+    let pool = view.get(&ObjectRef::new("ltm pool", "/A/web")).unwrap();
+    let mut draft = view.draft();
+
+    for (field, word) in [
+        ("mask", "none"),
+        ("mirror", "auto"),
+        ("timeout", "indefinite"),
+    ] {
+        draft.set(one, field, word).unwrap();
+        let entry = draft.entry(one).unwrap();
+        assert_eq!(entry.value(field), Some(&word.into()));
+    }
+    draft.set(one, "timeout", 30).unwrap();
+    for (field, word) in [
+        ("mask", "auto"),
+        ("mirror", "none"),
+        ("timeout", "30"),
+        ("pool", "/A/web"),
+        ("modes", "alpn"),
+    ] {
+        let refused = draft.set(one, field, word);
+        assert!(
+            matches!(refused, Err(EditError::WrongValue { .. })),
+            "{field}"
+        );
+    }
+
+    // A word replaces the link, and a link replaces the word.
+    draft.set(one, "pool", "none").unwrap();
+    assert!(draft.entry(one).unwrap().link("pool").is_err());
+    draft.delete(pool).unwrap();
+    assert_eq!(draft.check(), Ok(()));
+    let mut draft = view.draft();
+    draft.set(one, "pool", "none").unwrap();
+    draft.link(one, "pool", [pool]).unwrap();
+    let entry = draft.entry(one).unwrap();
+    assert_eq!(
+        entry.link("pool").unwrap().name().as_deref(),
+        Some("/A/web")
+    );
+    assert_eq!(entry.value("pool"), None);
+}
+
+/// The device deletes an object with the application service that made it.
+#[test]
+fn an_object_of_an_application_service_does_not_hold_it() {
+    let schema = Schema::new([
+        KindSchema::new("sys application service"),
+        KindSchema::new("ltm pool")
+            .field(Field::new(
+                "app-service",
+                Form::link("sys application service"),
+            ))
+            .field(Field::new("notes", Form::link("sys application service"))),
+    ]);
+    let service = "/A/shop.app/shop";
+    for (field, held) in [("app-service", false), ("notes", true)] {
+        let inputs = vec![
+            Input::new("sys application service", service),
+            Input::new("ltm pool", "/A/shop.app/web").word(field, service),
+        ];
+        let view = View::build("east", &schema, Coverage::Everything, inputs).unwrap();
+        let key = ObjectRef::new("sys application service", service);
+        let service = view.get(&key).unwrap();
+        assert_eq!(service.used_by().count(), 1);
+        let mut draft = view.draft();
+        draft.delete(service).unwrap();
+        assert_eq!(draft.check().is_err(), held, "{field}");
+    }
+}
+
+#[test]
+fn a_time_with_its_zone_is_a_number_and_another_text_stays() {
+    let read = |text: &str| Form::Time.read(text);
+    for (text, seconds) in [
+        ("1970-01-01T00:00:00Z", 0),
+        ("1969-12-31T23:59:59Z", -1),
+        ("2000-02-29T12:00:00Z", 951_825_600),
+        ("2026-12-24T21:42:12Z", 1_798_148_532),
+        ("2106-02-07T06:28:15Z", 4_294_967_295),
+    ] {
+        assert_eq!(read(text), Value::Integer(seconds), "{text}");
+    }
+    for text in [
+        "2026-12-24:13:42:12",
+        "2026-12-24T21:42:12",
+        "2026-02-29T00:00:00Z",
+        "2026-12-24T24:00:00Z",
+        "2026-13-24T21:42:12Z",
+        "epoch",
+        "",
+    ] {
+        assert_eq!(read(text), Value::Text(text.into()), "{text}");
+    }
+    assert!(Form::Time.accepts(&Value::Integer(0)));
+    assert!(!Form::Time.accepts(&Value::Text("epoch".into())));
+}
+
+#[test]
+fn a_probe_target_can_leave_the_address_or_the_port_to_the_member() {
+    let read = |text: &str| text.parse::<ProbeTarget>().ok();
+    let target = |address: Option<&str>, port| {
+        let address = address.map(|text| text.parse().unwrap());
+        Some(ProbeTarget { address, port })
+    };
+    for (text, expected) in [
+        ("*:*", target(None, None)),
+        ("*.*", target(None, None)),
+        ("*", target(None, None)),
+        ("*:80", target(None, Some(80))),
+        ("192.0.2.1:*", target(Some("192.0.2.1"), None)),
+        ("192.0.2.1%5:443", target(Some("192.0.2.1%5"), Some(443))),
+        ("2001:db8::1.443", target(Some("2001:db8::1"), Some(443))),
+        ("2001:db8::1.*", target(Some("2001:db8::1"), None)),
+        ("2001:db8::1", target(Some("2001:db8::1"), None)),
+        ("*:http", None),
+        ("", None),
+        ("one:80", None),
+    ] {
+        assert_eq!(read(text), expected, "{text}");
+        assert_eq!(
+            Form::Target.accepts(&Value::from(text)),
+            expected.is_some(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn numbered_objects_are_in_the_order_of_their_numbers() {
+    let names = ["10", "b", "2", "a", "0"].map(|name| Input::new("ltm pool", name));
+    let view = View::build("lab", &schema(), Coverage::Everything, names.into()).unwrap();
+    let pools = view.of_kind(&Kind::new("ltm pool"));
+    let names: Vec<_> = pools.filter_map(Object::name).collect();
+    assert_eq!(names, ["0", "2", "10", "a", "b"]);
+}
+
+#[test]
+fn a_time_has_one_text_in_utc() {
+    use bigip_object::utc_text;
+    assert_eq!(utc_text(0).as_deref(), Some("1970-01-01T00:00:00Z"));
+    let text = "2026-12-24T21:42:12Z";
+    assert_eq!(utc_text(1_798_148_532).as_deref(), Some(text));
+    // Each day of 800 years, and one second before it.
+    for day in -146_097..146_097 {
+        for seconds in [day * 86_400, day * 86_400 - 1] {
+            let text = utc_text(seconds).unwrap();
+            assert_eq!(Form::Time.read(&text), Value::Integer(seconds), "{text}");
+        }
+    }
+    assert_eq!(utc_text(i64::MAX), None);
+    assert_eq!(utc_text(253_402_300_800), None);
 }

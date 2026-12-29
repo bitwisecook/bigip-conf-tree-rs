@@ -49,10 +49,14 @@ pub fn escape(text: &str) -> String {
 }
 
 /// Whether the device keeps the text of a field as it was sent, so its
-/// backslashes belong to the value: the text that a monitor sends and expects.
+/// backslashes belong to the value: the text that a monitor sends and expects,
+/// and the user name of an HTTP monitor.
 /// BIG-IP 21.1.0.4 keeps `\r` there as `\r`, and in a description as `\\r`.
 #[must_use]
 pub fn is_verbatim(kind: &Kind, field: &str) -> bool {
+    if field == "username" {
+        return *kind == Kind::new("ltm monitor http");
+    }
     matches!(field, "send" | "recv" | "recv-disable")
         && ["ltm monitor *", "gtm monitor *"]
             .iter()
@@ -141,6 +145,49 @@ impl fmt::Display for Endpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let separator = if self.address.ip.is_ipv6() { '.' } else { ':' };
         write!(f, "{}{separator}{}", self.address, self.port)
+    }
+}
+
+/// Where a monitor sends its probes. A part that is not here is the one of the
+/// member or the node that uses the monitor, which the text writes as `*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProbeTarget {
+    /// The address.
+    pub address: Option<Address>,
+    /// The port. A monitor without ports, such as `icmp`, has none either.
+    pub port: Option<u16>,
+}
+
+impl FromStr for ProbeTarget {
+    type Err = String;
+
+    /// Read `*:*`, `*.80`, `192.0.2.1:*`, `2001:db8::1.443`, `*` or an address.
+    fn from_str(text: &str) -> Result<Self, String> {
+        let bad = || format!("{text:?} is no destination of a monitor");
+        let leaf = text.rsplit('/').next().unwrap_or(text);
+        let address = |text: &str| match text {
+            "*" => Ok(None),
+            text => text.parse().map(Some),
+        };
+        let port = |text: &str| match text {
+            "*" => Ok(None),
+            text => text.parse().map(Some).map_err(|_| bad()),
+        };
+        if let Ok(address) = address(leaf) {
+            return Ok(Self {
+                address,
+                port: None,
+            });
+        }
+        let any = leaf
+            .strip_prefix('*')
+            .and_then(|rest| rest.strip_prefix([':', '.']))
+            .map(|port| ("*", port));
+        let (host, number) = any.or_else(|| split_port(leaf)).ok_or_else(bad)?;
+        Ok(Self {
+            address: address(host)?,
+            port: port(number)?,
+        })
     }
 }
 

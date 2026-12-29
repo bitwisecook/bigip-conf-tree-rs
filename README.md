@@ -48,6 +48,14 @@ order. These accessors qualify local names against the virtual server's
 folder and preserve explicit cross-partition references. The source model
 also retains the original list syntax for configuration editing.
 
+## Which tag to use
+
+Use `bigip-shared-object-v5.1`, `bigip-shared-object-v6.2`,
+`bigip-shared-object-v12` or a newer commit of `main`. The other tags can join the
+objects after code that has a quotation mark alone. Do not use
+`bigip-shared-object-v6.1`, which has only a part of the correction, or
+`bigip-shared-object-v6-traffic-map` and `bigip-shared-object-v9-traffic-map`.
+
 ## Who uses it
 
 [bigip-control-rs](https://github.com/bitwisecook/bigip-control-rs) uses these

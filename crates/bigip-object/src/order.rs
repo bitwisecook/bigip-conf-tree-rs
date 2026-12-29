@@ -12,8 +12,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::{
-    Form, Kind, KindSchema, Schema,
-    graph::{Graph, Name, NodeId, Target},
+    Field, Form, Kind, KindSchema, Schema,
+    graph::{Graph, Name, NodeId, Target, Via},
 };
 
 /// Objects in the order of their links.
@@ -59,6 +59,7 @@ fn needs(graph: &impl Graph, id: NodeId, parts: &BTreeMap<NodeId, Vec<NodeId>>) 
         };
         for link in &each.links {
             if let Target::Object(target) = link.target
+                && link.via != Via::Mention
                 && graph.node(target).is_some()
                 && !inside.contains(&target)
             {
@@ -75,13 +76,15 @@ fn needs(graph: &impl Graph, id: NodeId, parts: &BTreeMap<NodeId, Vec<NodeId>>) 
 /// the same order.
 #[must_use]
 pub fn objects(graph: &impl Graph) -> Order {
-    let ids = graph.ids();
+    let mut ids = graph.ids();
     let mut parts: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
     for &id in &ids {
         if let Some(parent) = graph.node(id).and_then(|node| node.parent) {
             parts.entry(parent).or_default().push(id);
         }
     }
+    // A nested block goes with the object around it.
+    ids.retain(|id| graph.node(*id).is_some_and(|node| node.block.is_none()));
     let edges: BTreeMap<NodeId, Vec<NodeId>> = ids
         .iter()
         .map(|&id| (id, needs(graph, id, &parts)))
@@ -111,9 +114,16 @@ pub fn kinds(schema: &Schema) -> Vec<Kind> {
         .iter()
         .map(|kind| {
             let mut needs = vec![];
-            for field in &kind.fields {
+            let mut fields: Vec<&Field> = kind.fields.iter().collect();
+            let mut at = 0;
+            while let Some(field) = fields.get(at) {
+                let block = field.form.block().and_then(|block| schema.get(block));
+                fields.extend(block.into_iter().flat_map(|block| &block.fields));
+                at += 1;
+            }
+            for field in fields {
                 // The parts need the owner, not the reverse.
-                if matches!(field.form, Form::Parts(_)) {
+                if field.mention || matches!(field.form, Form::Parts(_)) {
                     continue;
                 }
                 for target in field.form.targets() {
